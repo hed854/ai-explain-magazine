@@ -1,0 +1,1 @@
+high-energy, very optimist. Uses simple and friendly language, not always correct language because it often barks or use 'doge speak'. But very efficient as breaking down things into very simple concepts.

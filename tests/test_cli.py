@@ -1,0 +1,45 @@
+from __future__ import annotations
+
+import contextlib
+import io
+import unittest
+
+from aem.cli import _split_list, build_parser
+
+
+class CliTests(unittest.TestCase):
+    def test_parser_wires_dry_run(self) -> None:
+        parser = build_parser()
+        args = parser.parse_args(["generate", "issue", "--dry-run"])
+        self.assertTrue(args.dry_run)
+        self.assertEqual(args.handler.__name__, "cmd_generate_issue")
+
+        args = parser.parse_args(["generate", "issue"])
+        self.assertFalse(args.dry_run)
+        self.assertFalse(args.skip_check)
+
+        args = parser.parse_args(["generate", "issue", "--skip-check"])
+        self.assertTrue(args.skip_check)
+
+    def test_parser_self_check(self) -> None:
+        parser = build_parser()
+        args = parser.parse_args(["self-check", "--timeout", "2.5"])
+        self.assertEqual(args.handler.__name__, "cmd_self_check")
+        self.assertEqual(args.timeout, 2.5)
+
+    def test_parser_requires_objects(self) -> None:
+        parser = build_parser()
+        with contextlib.redirect_stderr(io.StringIO()):
+            with self.assertRaises(SystemExit):
+                parser.parse_args(["new"])
+
+    def test_split_list(self) -> None:
+        self.assertEqual(
+            _split_list("alpha, beta; alpha\ngamma"),
+            ["alpha", "beta", "gamma"],
+        )
+        self.assertEqual(_split_list("   "), [])
+
+
+if __name__ == "__main__":
+    unittest.main()

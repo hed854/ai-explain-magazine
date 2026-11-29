@@ -1,0 +1,119 @@
+"""Application configuration, loaded from environment variables / .env."""
+
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass
+from pathlib import Path
+from urllib.parse import urlsplit
+
+from dotenv import find_dotenv, load_dotenv
+
+DEFAULT_BASE_URL = "http://localhost:1234/v1"
+DEFAULT_CHECK_TIMEOUT = 5.0
+DEFAULT_API_KEY = "lm-studio"
+DEFAULT_MAPPER_MODEL = "ibm/granite-3.3-8b-instruct"
+DEFAULT_WRITER_MODEL = "google/gemma-3-12b"
+DEFAULT_REDUCER_MODEL = "ibm/granite-3.3-8b-instruct"
+
+
+def _env_path(name: str, default: Path) -> Path:
+    raw = os.getenv(name)
+    if raw is None or not raw.strip():
+        return default.expanduser().resolve()
+    return Path(raw).expanduser().resolve()
+
+
+def _env_float(name: str) -> float | None:
+    raw = os.getenv(name)
+    if raw is None or not raw.strip():
+        return None
+    try:
+        return float(raw)
+    except ValueError as exc:
+        raise ValueError(f"{name} must be a number, got {raw!r}") from exc
+
+
+def normalize_base_url(raw: str) -> str:
+    """Normalize an OpenAI-compatible base URL.
+
+    LM Studio serves its API under ``/v1``. When the configured URL has no
+    path at all (for example ``http://localhost:1234``), append ``/v1`` so
+    both the self-check and PydanticAI hit the right endpoint. A missing
+    scheme gets ``http://``. Custom paths (``/v1``, proxies, ...) are left
+    untouched.
+    """
+    url = raw.strip().rstrip("/")
+    if not url:
+        return DEFAULT_BASE_URL
+    if "://" not in url:
+        url = f"http://{url}"
+    parts = urlsplit(url)
+    if parts.scheme and parts.path in ("", "/"):
+        return f"{url}/v1"
+    return url
+
+
+@dataclass(frozen=True)
+class Settings:
+    """Runtime settings for storage and model access."""
+
+    data_dir: Path
+    library_dir: Path
+    authors_dir: Path
+    formats_dir: Path
+    db_path: Path
+    base_url: str
+    api_key: str
+    mapper_model: str
+    writer_model: str
+    reducer_model: str
+    temperature: float | None = None
+    check_timeout: float = DEFAULT_CHECK_TIMEOUT
+
+    @classmethod
+    def from_env(cls) -> "Settings":
+        # Load .env from the current working directory (or one of its parents).
+        # This makes the CLI honour the .env next to the project, wherever the
+        # command is launched from.
+        env_file = find_dotenv(usecwd=True)
+        load_dotenv(env_file if env_file else None)
+
+        data_dir = _env_path("AEM_DATA_DIR", Path("data"))
+        library_dir = _env_path("AEM_LIBRARY_DIR", data_dir / "library")
+        authors_dir = _env_path("AEM_AUTHORS_DIR", data_dir / "authors")
+        formats_dir = _env_path("AEM_FORMATS_DIR", data_dir / "formats")
+        db_path = _env_path("AEM_DB_PATH", data_dir / "aem.db")
+
+        check_timeout = _env_float("AEM_CHECK_TIMEOUT")
+        if check_timeout is not None and check_timeout <= 0:
+            raise ValueError("AEM_CHECK_TIMEOUT must be greater than zero")
+
+        return cls(
+            data_dir=data_dir,
+            library_dir=library_dir,
+            authors_dir=authors_dir,
+            formats_dir=formats_dir,
+            db_path=db_path,
+            base_url=normalize_base_url(
+                os.getenv("AEM_BASE_URL", DEFAULT_BASE_URL)
+            ),
+            api_key=os.getenv("AEM_API_KEY", DEFAULT_API_KEY).strip()
+            or DEFAULT_API_KEY,
+            mapper_model=os.getenv("AEM_MAPPER_MODEL", DEFAULT_MAPPER_MODEL).strip()
+            or DEFAULT_MAPPER_MODEL,
+            writer_model=os.getenv("AEM_WRITER_MODEL", DEFAULT_WRITER_MODEL).strip()
+            or DEFAULT_WRITER_MODEL,
+            reducer_model=os.getenv("AEM_REDUCER_MODEL", DEFAULT_REDUCER_MODEL).strip()
+            or DEFAULT_REDUCER_MODEL,
+            temperature=_env_float("AEM_TEMPERATURE"),
+            check_timeout=check_timeout or DEFAULT_CHECK_TIMEOUT,
+        )
+
+    def ensure_layout(self) -> None:
+        """Create the runtime directories (never deletes anything)."""
+        self.data_dir.mkdir(parents=True, exist_ok=True)
+        self.library_dir.mkdir(parents=True, exist_ok=True)
+        self.authors_dir.mkdir(parents=True, exist_ok=True)
+        self.formats_dir.mkdir(parents=True, exist_ok=True)
+        self.db_path.parent.mkdir(parents=True, exist_ok=True)
