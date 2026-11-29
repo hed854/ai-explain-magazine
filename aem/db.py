@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import sqlite3
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -16,6 +17,8 @@ from .models import (
     Issue,
     Magazine,
 )
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -148,6 +151,9 @@ class Database:
         for migration in MIGRATIONS:
             if migration.version in applied:
                 continue
+            logger.debug(
+                "Applying migration %d: %s", migration.version, migration.name
+            )
             with self._conn:
                 for statement in migration.statements:
                     self._conn.execute(statement)
@@ -169,6 +175,12 @@ class Database:
                 "VALUES (?, ?, ?, ?)",
                 (name, slug, str(directory), created_at),
             )
+        logger.debug(
+            "SQL: created magazine %r (slug=%s, id=%d)",
+            name,
+            slug,
+            int(cursor.lastrowid),
+        )
         return Magazine(
             id=int(cursor.lastrowid),
             name=name,
@@ -193,6 +205,7 @@ class Database:
         rows = self._conn.execute(
             "SELECT * FROM magazines ORDER BY name COLLATE NOCASE"
         ).fetchall()
+        logger.debug("SQL: list magazines -> %d row(s)", len(rows))
         return [self._row_to_magazine(row) for row in rows]
 
     def slug_exists(self, slug: str) -> bool:
@@ -202,6 +215,7 @@ class Database:
         return row is not None
 
     def delete_magazine(self, magazine_id: int) -> None:
+        logger.debug("SQL: delete magazine id=%d", magazine_id)
         with self._conn:
             self._conn.execute("DELETE FROM magazines WHERE id = ?", (magazine_id,))
 
@@ -253,6 +267,13 @@ class Database:
                         json.dumps(list(source.urls), ensure_ascii=False),
                     ),
                 )
+        logger.debug(
+            "SQL: created issue #%d (id=%d, magazine_id=%d, %d article(s))",
+            number,
+            issue_id,
+            magazine_id,
+            len(sources),
+        )
         return Issue(
             id=issue_id,
             magazine_id=magazine_id,
@@ -284,6 +305,11 @@ class Database:
             "SELECT * FROM issues WHERE magazine_id = ? ORDER BY number",
             (magazine_id,),
         ).fetchall()
+        logger.debug(
+            "SQL: list issues for magazine_id=%d -> %d row(s)",
+            magazine_id,
+            len(rows),
+        )
         return [self._row_to_issue(row) for row in rows]
 
     def set_issue_status(
@@ -299,6 +325,9 @@ class Database:
         if status != "generated":
             if status == "generating":
                 generated_at = None
+        logger.debug(
+            "SQL: set issue id=%d status=%s", issue_id, status
+        )
         with self._conn:
             self._conn.execute(
                 "UPDATE issues SET status = ?, generated_at = ? WHERE id = ?",
@@ -311,6 +340,13 @@ class Database:
         title: str,
         articles: Iterable[ArticlePlanUpdate],
     ) -> None:
+        articles = tuple(articles)
+        logger.debug(
+            "SQL: save plan for issue id=%d (%d article(s), title=%r)",
+            issue_id,
+            len(articles),
+            title,
+        )
         with self._conn:
             self._conn.execute(
                 "UPDATE issues SET title = ? WHERE id = ?", (title, issue_id)
@@ -332,6 +368,7 @@ class Database:
                 )
 
     def delete_issue(self, issue_id: int) -> None:
+        logger.debug("SQL: delete issue id=%d", issue_id)
         with self._conn:
             self._conn.execute("DELETE FROM issues WHERE id = ?", (issue_id,))
 
@@ -342,6 +379,11 @@ class Database:
             "SELECT * FROM articles WHERE issue_id = ? ORDER BY position",
             (issue_id,),
         ).fetchall()
+        logger.debug(
+            "SQL: list articles for issue_id=%d -> %d row(s)",
+            issue_id,
+            len(rows),
+        )
         return [self._row_to_article(row) for row in rows]
 
     # -- row mapping -------------------------------------------------------

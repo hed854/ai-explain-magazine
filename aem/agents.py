@@ -1,10 +1,15 @@
-"""PydanticAI agents for the mapper, writer and reducer stages."""
+"""Agents for the mapper, writer and reducer stages.
+
+Mapper and writer are PydanticAI agents. The reducer is a deterministic
+``NotAgent``: it shares the minimal ``await agent.run(input).output`` interface
+but performs no LLM call.
+"""
 
 from __future__ import annotations
 
 import logging
 from dataclasses import dataclass
-from typing import Iterable
+from typing import Callable, Generic, Iterable, TypeVar
 
 from pydantic_ai import Agent, ModelRetry, RunContext
 from pydantic_ai.models.openai import OpenAIChatModel
@@ -15,14 +20,14 @@ from .config import Settings
 from .models import AssemblyRequest, Author, Format, PlanRequest
 from .prompts import (
     MAPPER_INSTRUCTIONS,
-    REDUCER_INSTRUCTIONS,
     WRITER_INSTRUCTIONS,
-    build_assembly_prompt,
     build_mapper_prompt,
 )
 from .schemas import MagazinePlan
 
 logger = logging.getLogger(__name__)
+
+InputT = TypeVar("InputT")
 
 
 @dataclass(frozen=True)
@@ -169,30 +174,33 @@ class PydanticWriter:
     async def write(self, prompt: str) -> str:
         logger.debug("Writer prompt:\n%s", prompt)
         result = await self._agent.run(prompt)
+        logger.debug("Writer output:\n%s", result.output)
         article = _clean_markdown(result.output)
         if not article:
             raise RuntimeError("The writer agent returned an empty article.")
         return article
 
 
-class PydanticReducer:
-    """Reducer agent: assembles all articles into one Markdown magazine."""
+@dataclass(frozen=True)
+class NotAgentResult:
+    """Minimal stand-in for PydanticAI's ``AgentRunResult``."""
 
-    def __init__(self, settings: Settings):
-        self._agent: Agent[None, str] = Agent(
-            model=_build_model(settings, settings.reducer_model),
-            output_type=str,
-            instructions=REDUCER_INSTRUCTIONS,
-            retries=2,
-            model_settings=_model_settings(settings),
-            name="reducer",
-        )
+    output: str
 
-    async def assemble(self, request: AssemblyRequest) -> str:
-        prompt = build_assembly_prompt(request)
-        logger.debug("Reducer prompt:\n%s", prompt)
-        result = await self._agent.run(prompt)
-        magazine = _clean_markdown(result.output)
-        if not magazine:
-            raise RuntimeError("The reducer agent returned an empty magazine.")
-        return magazine
+
+class NotAgent(Generic[InputT]):
+    """Mimic ``Agent.run(...).output`` with a pure, synchronous function."""
+
+    def __init__(self, function: Callable[[InputT], str]):
+        self._function = function
+
+    async def run(self, input: InputT) -> NotAgentResult:
+        return NotAgentResult(output=self._function(input))
+
+
+def concatenate_articles(request: AssemblyRequest) -> str:
+    """Reducer: concatenate the article Markdown and nothing else."""
+    articles = [article.markdown.strip() for article in request.articles]
+    if not articles:
+        return ""
+    return "\n\n".join(articles).rstrip() + "\n"

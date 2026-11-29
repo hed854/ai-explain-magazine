@@ -4,6 +4,7 @@ import logging
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 
 from aem.db import Database
 from aem.models import (
@@ -64,13 +65,13 @@ class RecordingReducer:
         self.order = order if order is not None else []
         self.requests: list[AssemblyRequest] = []
 
-    async def assemble(self, request: AssemblyRequest) -> str:
+    async def run(self, request: AssemblyRequest) -> SimpleNamespace:
         self.order.append("reducer")
         self.requests.append(request)
         parts = ["# Test Magazine"]
         for article in request.articles:
             parts.append(f"## {article.topic}\n\n{article.markdown}")
-        return "\n\n".join(parts)
+        return SimpleNamespace(output="\n\n".join(parts))
 
 
 class PipelineTests(unittest.IsolatedAsyncioTestCase):

@@ -6,7 +6,8 @@ ENV PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
     AEM_DATA_DIR=/data \
     AEM_AUTHORS_DIR=/app/prompts/authors \
-    AEM_FORMATS_DIR=/app/prompts/formats
+    AEM_FORMATS_DIR=/app/prompts/formats \
+    AEM_LOG_LEVEL=INFO
 
 COPY requirements.txt ./
 RUN pip install --no-cache-dir -r requirements.txt

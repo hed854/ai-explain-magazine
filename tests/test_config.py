@@ -1,8 +1,15 @@
 from __future__ import annotations
 
+import logging
+import os
 import unittest
+from unittest.mock import patch
 
-from aem.config import DEFAULT_BASE_URL, normalize_base_url
+from aem.config import (
+    DEFAULT_BASE_URL,
+    _env_log_level,
+    normalize_base_url,
+)
 
 
 class ConfigTests(unittest.TestCase):
@@ -34,6 +41,17 @@ class ConfigTests(unittest.TestCase):
 
     def test_empty_url_falls_back_to_default(self) -> None:
         self.assertEqual(normalize_base_url("   "), DEFAULT_BASE_URL)
+
+    def test_log_level_from_env(self) -> None:
+        with patch.dict(os.environ, {"AEM_LOG_LEVEL": "debug"}):
+            self.assertEqual(_env_log_level(), logging.DEBUG)
+        with patch.dict(os.environ, {"AEM_LOG_LEVEL": "WARNING"}):
+            self.assertEqual(_env_log_level(), logging.WARNING)
+
+    def test_invalid_log_level(self) -> None:
+        with patch.dict(os.environ, {"AEM_LOG_LEVEL": "LOUD"}):
+            with self.assertRaises(ValueError):
+                _env_log_level()
 
 
 if __name__ == "__main__":

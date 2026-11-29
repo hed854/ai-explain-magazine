@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import os
 from dataclasses import dataclass
 from pathlib import Path
@@ -14,7 +15,14 @@ DEFAULT_CHECK_TIMEOUT = 5.0
 DEFAULT_API_KEY = "lm-studio"
 DEFAULT_MAPPER_MODEL = "ibm/granite-3.3-8b-instruct"
 DEFAULT_WRITER_MODEL = "google/gemma-3-12b"
-DEFAULT_REDUCER_MODEL = "ibm/granite-3.3-8b-instruct"
+DEFAULT_LOG_LEVEL = "INFO"
+
+LOG_LEVELS = {
+    "DEBUG": logging.DEBUG,
+    "INFO": logging.INFO,
+    "WARNING": logging.WARNING,
+    "ERROR": logging.ERROR,
+}
 
 
 def _env_path(name: str, default: Path) -> Path:
@@ -32,6 +40,19 @@ def _env_float(name: str) -> float | None:
         return float(raw)
     except ValueError as exc:
         raise ValueError(f"{name} must be a number, got {raw!r}") from exc
+
+
+def _env_log_level() -> int:
+    raw = (
+        os.getenv("AEM_LOG_LEVEL", DEFAULT_LOG_LEVEL).strip().upper()
+        or DEFAULT_LOG_LEVEL
+    )
+    if raw not in LOG_LEVELS:
+        allowed = ", ".join(LOG_LEVELS)
+        raise ValueError(
+            f"AEM_LOG_LEVEL must be one of {allowed}, got {raw!r}"
+        )
+    return LOG_LEVELS[raw]
 
 
 def normalize_base_url(raw: str) -> str:
@@ -67,9 +88,9 @@ class Settings:
     api_key: str
     mapper_model: str
     writer_model: str
-    reducer_model: str
     temperature: float | None = None
     check_timeout: float = DEFAULT_CHECK_TIMEOUT
+    log_level: int = logging.INFO
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -104,10 +125,9 @@ class Settings:
             or DEFAULT_MAPPER_MODEL,
             writer_model=os.getenv("AEM_WRITER_MODEL", DEFAULT_WRITER_MODEL).strip()
             or DEFAULT_WRITER_MODEL,
-            reducer_model=os.getenv("AEM_REDUCER_MODEL", DEFAULT_REDUCER_MODEL).strip()
-            or DEFAULT_REDUCER_MODEL,
             temperature=_env_float("AEM_TEMPERATURE"),
             check_timeout=check_timeout or DEFAULT_CHECK_TIMEOUT,
+            log_level=_env_log_level(),
         )
 
     def ensure_layout(self) -> None:

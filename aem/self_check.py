@@ -163,7 +163,6 @@ def _configured_models(
     return (
         ("Mapper model", settings.mapper_model),
         ("Writer model", settings.writer_model),
-        ("Reducer model", settings.reducer_model),
     )
 
 

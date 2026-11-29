@@ -4,15 +4,12 @@ import unittest
 
 from aem.models import (
     ArticleSourceView,
-    AssemblyRequest,
     Author,
     Format,
-    GeneratedArticle,
     PlanRequest,
 )
 from aem.prompts import (
     build_article_prompt,
-    build_assembly_prompt,
     build_mapper_prompt,
     format_sources,
 )
@@ -85,27 +82,6 @@ class PromptTests(unittest.TestCase):
         self.assertIn("keywords: alpha", prompt)
         self.assertIn("urls: https://example.com", prompt)
         self.assertIn("Return exactly 2 planned article(s)", prompt)
-
-    def test_assembly_prompt_contains_article_markdown(self) -> None:
-        request = AssemblyRequest(
-            magazine_name="Test Magazine",
-            magazine_prompt="editorial line",
-            issue_number=1,
-            issue_title="The Issue",
-            articles=(
-                GeneratedArticle(
-                    position=1,
-                    topic="Topic",
-                    author_name="it-teacher",
-                    format_name="deep-dive",
-                    markdown="## Article\n\nBody.",
-                ),
-            ),
-        )
-        prompt = build_assembly_prompt(request)
-        self.assertIn("ISSUE: #1 - The Issue", prompt)
-        self.assertIn("## Article", prompt)
-        self.assertIn("Author voice: it-teacher", prompt)
 
 
 if __name__ == "__main__":

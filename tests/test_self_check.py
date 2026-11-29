@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import tempfile
 import threading
 import unittest
@@ -69,9 +70,9 @@ class SelfCheckTests(unittest.TestCase):
             api_key="test-key",
             mapper_model="ibm/granite",
             writer_model="google/gemma",
-            reducer_model="ibm/granite",
             temperature=0.0,
             check_timeout=2.0,
+            log_level=logging.INFO,
         )
 
     def test_all_models_available(self) -> None:
@@ -85,7 +86,7 @@ class SelfCheckTests(unittest.TestCase):
         )
         results = check_lm_studio(self._settings(base_url))
 
-        self.assertEqual(len(results), 5)
+        self.assertEqual(len(results), 4)
         self.assertTrue(
             all(result.status is CheckStatus.OK for result in results)
         )
@@ -96,7 +97,6 @@ class SelfCheckTests(unittest.TestCase):
                 "Available models",
                 "Mapper model",
                 "Writer model",
-                "Reducer model",
             ],
         )
 

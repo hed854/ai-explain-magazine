@@ -16,7 +16,12 @@ from rich.table import Table
 from rich.text import Text
 
 from . import __version__
-from .agents import PydanticMapper, PydanticReducer, PydanticWriter
+from .agents import (
+    NotAgent,
+    PydanticMapper,
+    PydanticWriter,
+    concatenate_articles,
+)
 from .config import Settings
 from .db import Database
 from .library import load_authors, load_formats
@@ -247,8 +252,8 @@ def cmd_self_check(args: argparse.Namespace, console: Console) -> int:
     config_body.append(settings.mapper_model)
     config_body.append("\nWriter model  ", style="dim")
     config_body.append(settings.writer_model)
-    config_body.append("\nReducer model ", style="dim")
-    config_body.append(settings.reducer_model)
+    config_body.append("\nLog level     ", style="dim")
+    config_body.append(logging.getLevelName(settings.log_level))
     config_body.append("\nData dir      ", style="dim")
     config_body.append(str(settings.data_dir))
     config_body.append("\nAuthors dir   ", style="dim")
@@ -656,7 +661,9 @@ def cmd_generate_issue(args: argparse.Namespace, console: Console) -> int:
                 return 0
 
         logger = configure_logging(
-            None if dry_run else issue.log_path, console
+            None if dry_run else issue.log_path,
+            console,
+            level=settings.log_level,
         )
         if not skip_check:
             if not _preflight_lm_studio(settings, console, logger):
@@ -664,7 +671,7 @@ def cmd_generate_issue(args: argparse.Namespace, console: Console) -> int:
 
         mapper = PydanticMapper(settings, authors.values(), formats.values())
         writer = PydanticWriter(settings)
-        reducer = PydanticReducer(settings)
+        reducer = NotAgent(concatenate_articles)
         pipeline = MagazinePipeline(
             db, authors, formats, mapper, writer, reducer, logger=logger
         )

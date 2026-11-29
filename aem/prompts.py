@@ -1,8 +1,8 @@
-"""Prompt consolidation for the mapper, writer and reducer agents."""
+"""Prompt consolidation for the mapper and writer agents."""
 
 from __future__ import annotations
 
-from .models import AssemblyRequest, PlanRequest
+from .models import PlanRequest
 
 ARTICLE_PROMPT_TEMPLATE = """Write an article about {topic} ({keywords}).
 You write as {author_prompt}.
@@ -48,20 +48,6 @@ the whole document.
 - Do not invent precise facts, quotes, dates or statistics. If the sources are \
 only keywords or URLs you cannot read, write carefully and generically.
 """
-
-REDUCER_INSTRUCTIONS = """\
-You are the reducer agent of a magazine. You receive the finished articles of \
-one issue and assemble them into a single, coherent Markdown magazine.
-
-Rules:
-- Start with a level-1 title containing the magazine name and issue number.
-- Add a short editorial introduction and a table of contents.
-- Include every supplied article, in order, preserving its content and headings.
-- Keep the author voices distinct and add smooth transitions where useful.
-- Do not invent extra articles or new facts.
-- Return only the finished Markdown magazine, with no code fence and no commentary.
-"""
-
 
 def format_sources(urls: tuple[str, ...] | list[str], keywords: tuple[str, ...] | list[str]) -> str:
     """Render the user sources for the article prompt."""
@@ -116,29 +102,4 @@ def build_mapper_prompt(request: PlanRequest) -> str:
             "in your instructions.",
         ]
     )
-    return "\n".join(lines)
-
-
-def build_assembly_prompt(request: AssemblyRequest) -> str:
-    lines = [
-        f"MAGAZINE: {request.magazine_name}",
-        f"ISSUE: #{request.issue_number} - {request.issue_title}",
-        "EDITORIAL REQUIREMENTS:",
-        request.magazine_prompt.strip() or "(none provided)",
-        "",
-        f"ARTICLES (1 to {len(request.articles)}, in order):",
-    ]
-    for article in request.articles:
-        lines.extend(
-            [
-                f"===== ARTICLE {article.position} =====",
-                f"Topic: {article.topic}",
-                f"Author voice: {article.author_name}",
-                f"Format: {article.format_name}",
-                "---",
-                article.markdown.strip(),
-                "",
-            ]
-        )
-    lines.append("Assemble the complete magazine now.")
     return "\n".join(lines)

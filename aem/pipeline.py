@@ -45,8 +45,14 @@ class WriterAgent(Protocol):
     async def write(self, prompt: str) -> str: ...
 
 
+class AgentResult(Protocol):
+    output: str
+
+
 class ReducerAgent(Protocol):
-    async def assemble(self, request: AssemblyRequest) -> str: ...
+    """Minimal PydanticAI Agent-compatible reducer interface."""
+
+    async def run(self, request: AssemblyRequest) -> AgentResult: ...
 
 
 @dataclass(frozen=True)
@@ -59,7 +65,7 @@ class _PlanEntry:
 
 
 class MagazinePipeline:
-    """Runs the agents sequentially so the whole pipeline fits in small VRAM."""
+    """Runs the mapper and writers sequentially, then concatenates articles."""
 
     def __init__(
         self,
@@ -157,9 +163,12 @@ class MagazinePipeline:
                     )
                 )
 
-            progress("Reducer agent: assembling the complete magazine...")
-            self._logger.info("Reducer agent: assembling %d article(s)", len(generated))
-            assembled = await self._reducer.assemble(
+            progress("Reducer: concatenating the articles...")
+            self._logger.info(
+                "Reducer: concatenating %d article(s) (no LLM)",
+                len(generated),
+            )
+            reducer_result = await self._reducer.run(
                 AssemblyRequest(
                     magazine_name=magazine.name,
                     magazine_prompt=request.magazine_prompt,
@@ -168,8 +177,12 @@ class MagazinePipeline:
                     articles=tuple(generated),
                 )
             )
+            assembled = reducer_result.output
+            if not assembled.strip():
+                raise PipelineError("The reducer returned an empty magazine.")
+            self._logger.debug("Assembled magazine:\n%s", assembled)
             self._logger.info(
-                "Reducer agent finished (%d characters)", len(assembled)
+                "Reducer finished (%d characters)", len(assembled)
             )
 
             final_markdown = assembled.rstrip() + "\n"

@@ -16,7 +16,7 @@ LOGGER_NAME = "aem"
 def configure_logging(
     log_path: Path | None,
     console: Console,
-    console_level: int = logging.INFO,
+    level: int = logging.INFO,
 ) -> logging.Logger:
     """Configure the ``aem`` logger, replacing any previous handlers."""
     logger = logging.getLogger(LOGGER_NAME)
@@ -32,7 +32,7 @@ def configure_logging(
         markup=False,
         rich_tracebacks=True,
     )
-    console_handler.setLevel(console_level)
+    console_handler.setLevel(level)
     logger.addHandler(console_handler)
 
     if log_path is not None:
@@ -40,7 +40,7 @@ def configure_logging(
         with log_path.open("a", encoding="utf-8") as handle:
             handle.write(f"\n===== generation started {utc_now()} =====\n")
         file_handler = logging.FileHandler(log_path, encoding="utf-8")
-        file_handler.setLevel(logging.DEBUG)
+        file_handler.setLevel(level)
         file_handler.setFormatter(
             logging.Formatter(
                 "%(asctime)s %(levelname)-8s %(name)s: %(message)s"

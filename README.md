@@ -9,8 +9,9 @@ small PydanticAI pipeline running against an OpenAI-compatible local server
    format for each one.
 2. **Writer agents** (Gemma 12B QAT) each write one article from a consolidated
    article prompt. They run **sequentially**, never in parallel.
-3. **Reducer agent** (IBM Granite) receives all finished articles and assembles
-   the complete Markdown magazine issue.
+3. **Reducer** is a deterministic `NotAgent`: it implements the same minimal
+   `await agent.run(input).output` interface as a PydanticAI agent but simply
+   concatenates the article Markdown. No LLM is involved.
 
 The pipeline is deliberately linear: `mapper -> writer 1 -> ... -> writer N ->
 reducer`. This keeps the memory footprint suitable for an 8 GB VRAM machine.
@@ -19,7 +20,7 @@ reducer`. This keeps the memory footprint suitable for an 8 GB VRAM machine.
 
 - Python 3.11+ (tested with 3.13)
 - LM Studio (or any OpenAI-compatible endpoint) serving:
-  - a mapper/reducer model such as IBM Granite,
+  - a mapper model such as IBM Granite,
   - a writer model such as Gemma 12B QAT.
 - No internet access is required by the app itself.
 
@@ -33,7 +34,6 @@ python -m venv .venv
 source .venv/bin/activate
 
 pip install -r requirements.txt
-# or: pip install -e .
 ```
 
 Copy the environment template and adjust the model identifiers to the names
@@ -48,11 +48,10 @@ AEM_BASE_URL=http://localhost:1234/v1
 AEM_API_KEY=lm-studio
 AEM_MAPPER_MODEL=ibm/granite-3.3-8b-instruct
 AEM_WRITER_MODEL=google/gemma-3-12b
-AEM_REDUCER_MODEL=ibm/granite-3.3-8b-instruct
+AEM_LOG_LEVEL=INFO
 ```
 
-Then run the CLI with `python -m aem ...` (or `aem ...` after an editable
-install).
+Run the CLI with `python -m aem ...`. 
 
 ## Quick start
 
@@ -88,17 +87,17 @@ data/library/<magazine-slug>/<issue-number>/
 
 | Command | Description |
 | --- | --- |
-| `aem new magazine` | Ask for a name, create the magazine directory and a blank `magazine.md`. |
-| `aem new issue` | Choose a magazine then the number of articles. For each article, enter keywords and/or URLs. At least one list must be filled. Authors and formats are **not** chosen here. |
-| `aem list magazines` | Show each magazine, its prompt file and its editorial prompt. |
-| `aem list issues` | Show issue number, status, working directory, sources, chosen authors and formats. |
-| `aem list authors` | Show the author prompt catalog. |
-| `aem list formats` | Show the article format prompt catalog. |
-| `aem delete issue` | Delete an issue's database rows and working directory, after a warning. |
-| `aem delete magazine` | Delete a magazine, all its issues from the database and the whole directory, after a big warning. |
-| `aem generate issue` | Run the mapper, then each writer sequentially, then the reducer. |
-| `aem generate issue --dry-run` | Run only the mapper and print the consolidated article prompts. Writes no file and changes nothing in the database. |
-| `aem self-check` | Read `.env`, query the LM Studio `/models` endpoint, verify the configured models, prompt catalogs and database. Exits non-zero on errors. |
+| `python -m aem new magazine` | Ask for a name, create the magazine directory and a blank `magazine.md`. |
+| `python -m aem new issue` | Choose a magazine then the number of articles. For each article, enter keywords and/or URLs. At least one list must be filled. |
+| `python -m aem list magazines` | Show each magazine, its prompt file and its editorial prompt. |
+| `python -m aem list issues` | Show issue number, status, working directory, sources, chosen authors and formats. |
+| `python -m aem list authors` | Show the author prompt catalog. |
+| `python -m aem list formats` | Show the article format prompt catalog. |
+| `python -m aem delete issue` | Delete an issue's database rows and working directory, after a warning. |
+| `python -m aem delete magazine` | Delete a magazine, all its issues from the database and the whole directory, after a big warning. |
+| `python -m aem generate issue` | Run the mapper, then each writer sequentially, then concatenate the articles. |
+| `python -m aem generate issue --dry-run` | Run only the mapper and print the consolidated article prompts. Writes no file and changes nothing in the database. |
+| `python -m aem self-check` | Read `.env`, query the LM Studio `/models` endpoint, verify the configured models, prompt catalogs and database. Exits non-zero on errors. |
 
 `--dry-run` still needs the mapper model because choosing author voices and
 formats is the mapper's job. Generation runs the LM Studio reachability check
@@ -110,18 +109,32 @@ directory, prompt file, issue count and editorial prompt.
 
 ### Self-check
 
-`aem self-check` uses the same `.env` as the rest of the CLI:
+`python -m aem self-check` tests agains your `.env`:
 
 ```bash
 python -m aem self-check
 python -m aem self-check --timeout 10
 ```
 
-It checks the endpoint (`AEM_BASE_URL`), the mapper/writer/reducer model IDs,
-the author and format prompt directories, and the SQLite database. Missing
-models are reported as warnings because LM Studio may load them on demand.
-If `AEM_BASE_URL` has no path, `/v1` is appended automatically; custom paths
-are preserved as-is. The timeout defaults to `AEM_CHECK_TIMEOUT` (5 seconds).
+It checks the endpoint (`AEM_BASE_URL`), the mapper/writer model IDs, the
+author and format prompt directories, and the SQLite database. Missing models
+are reported as warnings because LM Studio may load them on demand. If
+`AEM_BASE_URL` has no path, `/v1` is appended automatically; custom paths are
+preserved as-is. The timeout defaults to `AEM_CHECK_TIMEOUT` (5 seconds).
+
+### Logging
+
+`AEM_LOG_LEVEL` sets the console and file log threshold:
+
+| Level | Content |
+| --- | --- |
+| `ERROR` | Exceptions only. |
+| `WARNING` | Missing or unverifiable information. |
+| `INFO` | Mapper decisions (topic, author, format), active agent, high-level pipeline steps. Default. |
+| `DEBUG` | Everything else: prompts, model output, SQL operations. |
+
+Each issue still writes `generation.log` in its working directory. The log
+level applies to that file and to the Rich console output.
 
 ## Storage
 
@@ -178,18 +191,22 @@ python -m unittest discover -s tests -v
 ```
 
 They cover migrations, storage, prompt consolidation, issue/article
-transactions, cascade deletion, dry-run behavior, linear writer ordering, status
-transitions and failure handling.
+transactions, cascade deletion, dry-run behavior, linear writer ordering,
+reducer concatenation, log-level filtering, status transitions and failure
+handling.
 
 ## Docker
 
 ```bash
-docker build -t aem .
+docker build -t aem-prototype .
 docker run --rm -it \
   -v aem-data:/data \
   -e AEM_BASE_URL=http://host.docker.internal:1234/v1 \
-  aem list magazines
+  aem-prototype list magazines
 ```
+
+The image entrypoint is `python -m aem`; `list magazines` is appended as CLI
+arguments. No console script is installed in the image.
 
 Author and format prompts are baked into the image at `/app/prompts/authors`
 and `/app/prompts/formats`. Mount a directory over them if you want to edit the
