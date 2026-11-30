@@ -37,8 +37,8 @@ def configure_logging(
 
     if log_path is not None:
         log_path.parent.mkdir(parents=True, exist_ok=True)
-        with log_path.open("a", encoding="utf-8") as handle:
-            handle.write(f"\n===== generation started {utc_now()} =====\n")
+        with log_path.open("w", encoding="utf-8") as handle:
+            handle.write(f"===== generation started {utc_now()} =====\n")
         file_handler = logging.FileHandler(log_path, encoding="utf-8")
         file_handler.setLevel(level)
         file_handler.setFormatter(

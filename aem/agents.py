@@ -1,40 +1,32 @@
-"""Agents for the mapper, writer and reducer stages.
+"""Agents for the mapper, interviewer, writer and reducer stages.
 
-Mapper and writer are PydanticAI agents. The reducer is a deterministic
-``NotAgent``: it shares the minimal ``await agent.run(input).output`` interface
-but performs no LLM call.
+The mapper and reducer are deterministic ``NotAgent`` instances. The
+interviewer and writer are PydanticAI agents. ``NotAgent`` exposes the same
+minimal ``await agent.run(input).output`` interface as a PydanticAI agent.
 """
 
 from __future__ import annotations
 
 import logging
+import random
 from dataclasses import dataclass
-from typing import Callable, Generic, Iterable, TypeVar
+from typing import Callable, Generic, TypeVar
+from urllib.parse import urlsplit
 
-from pydantic_ai import Agent, ModelRetry, RunContext
+from pydantic_ai import Agent
 from pydantic_ai.models.openai import OpenAIChatModel
 from pydantic_ai.providers.openai import OpenAIProvider
 from pydantic_ai.settings import ModelSettings
 
 from .config import Settings
-from .models import AssemblyRequest, Author, Format, PlanRequest
-from .prompts import (
-    MAPPER_INSTRUCTIONS,
-    WRITER_INSTRUCTIONS,
-    build_mapper_prompt,
-)
-from .schemas import MagazinePlan
+from .models import AssemblyRequest, PlanRequest
+from .prompts import INTERVIEWER_INSTRUCTIONS, WRITER_INSTRUCTIONS
+from .schemas import MagazinePlan, PlannedArticle
 
 logger = logging.getLogger(__name__)
 
 InputT = TypeVar("InputT")
-
-
-@dataclass(frozen=True)
-class MapperDeps:
-    article_count: int
-    author_names: frozenset[str]
-    format_names: frozenset[str]
+OutputT = TypeVar("OutputT")
 
 
 def _build_model(settings: Settings, model_name: str) -> OpenAIChatModel:
@@ -47,9 +39,20 @@ def _build_model(settings: Settings, model_name: str) -> OpenAIChatModel:
 
 
 def _model_settings(settings: Settings) -> ModelSettings | None:
-    if settings.temperature is None:
-        return None
-    return ModelSettings(temperature=settings.temperature)
+    """Build the per-request model settings.
+
+    ``timeout`` is the per-attempt HTTP deadline: the OpenAI SDK default is
+    600s, and it silently retries twice, capping a slow local generation at
+    30 minutes before failing with ``ModelTimeoutError``. ``max_retries``
+    defaults to 0 so a timed-out generation is not restarted from scratch.
+    """
+    values: ModelSettings = {}
+    if settings.temperature is not None:
+        values["temperature"] = settings.temperature
+    if settings.generation_timeout:
+        values["timeout"] = settings.generation_timeout
+    values["max_retries"] = settings.generation_retries
+    return values or None
 
 
 def _clean_markdown(text: str) -> str:
@@ -62,100 +65,81 @@ def _clean_markdown(text: str) -> str:
     return cleaned
 
 
-def _catalog(items: Iterable[Author | Format]) -> str:
-    rendered = [f"- {item.name}: {item.prompt}" for item in items]
-    return "\n".join(rendered) if rendered else "(no entries available)"
+@dataclass(frozen=True)
+class NotAgentResult(Generic[OutputT]):
+    """Minimal stand-in for PydanticAI's ``AgentRunResult``."""
+
+    output: OutputT
 
 
-class PydanticMapper:
-    """Mapper agent: plans topics, keywords, authors and formats."""
+class NotAgent(Generic[InputT, OutputT]):
+    """Mimic ``Agent.run(...).output`` with a pure, synchronous function."""
 
-    def __init__(
-        self,
-        settings: Settings,
-        authors: Iterable[Author],
-        formats: Iterable[Format],
-    ):
-        author_list = tuple(authors)
-        format_list = tuple(formats)
-        self._author_names = frozenset(author.name for author in author_list)
-        self._format_names = frozenset(item.name for item in format_list)
-        if not self._author_names:
-            raise ValueError("No author prompts available.")
-        if not self._format_names:
-            raise ValueError("No format prompts available.")
+    def __init__(self, function: Callable[[InputT], OutputT]):
+        self._function = function
 
-        instructions = MAPPER_INSTRUCTIONS.format(
-            authors=_catalog(sorted(author_list, key=lambda a: a.name)),
-            formats=_catalog(sorted(format_list, key=lambda f: f.name)),
+    async def run(self, input: InputT) -> NotAgentResult[OutputT]:
+        return NotAgentResult(output=self._function(input))
+
+
+class MapperError(RuntimeError):
+    """Raised when the deterministic mapper cannot assign the articles."""
+
+
+class MapperNotAgent(NotAgent[PlanRequest, MagazinePlan]):
+    """Deterministic mapper with random author/format assignment.
+
+    Formats are sampled without replacement. Authors are sampled with
+    replacement. Topic and keywords come from the user's source keywords (or
+    URL hosts when no keyword was supplied).
+    """
+
+    def __init__(self, rng: random.Random | None = None):
+        self._rng = rng or random.Random()
+        super().__init__(self._plan)
+
+    def _plan(self, request: PlanRequest) -> MagazinePlan:
+        if not request.authors:
+            raise MapperError("No author prompts available.")
+        if not request.formats:
+            raise MapperError("No format prompts available.")
+        if len(request.articles) > len(request.formats):
+            names = ", ".join(item.name for item in request.formats)
+            raise MapperError(
+                f"Issue #{request.issue_number} has "
+                f"{len(request.articles)} articles but only "
+                f"{len(request.formats)} format prompt(s) available "
+                f"({names}). Add format prompt files or reduce the number "
+                "of articles."
+            )
+
+        formats = self._rng.sample(
+            list(request.formats), k=len(request.articles)
         )
-
-        self._agent: Agent[MapperDeps, MagazinePlan] = Agent(
-            model=_build_model(settings, settings.mapper_model),
-            output_type=MagazinePlan,
-            deps_type=MapperDeps,
-            instructions=instructions,
-            retries=2,
-            model_settings=_model_settings(settings),
-            name="mapper",
-        )
-
-        @self._agent.output_validator
-        def validate_plan(
-            ctx: RunContext[MapperDeps], plan: MagazinePlan
-        ) -> MagazinePlan:
-            expected = set(range(1, ctx.deps.article_count + 1))
-            indexes = [article.index for article in plan.articles]
-
-            if len(plan.articles) != ctx.deps.article_count:
-                raise ModelRetry(
-                    f"Expected exactly {ctx.deps.article_count} articles, "
-                    f"got {len(plan.articles)}."
+        authors = list(request.authors)
+        planned: list[PlannedArticle] = []
+        for source, article_format in zip(request.articles, formats):
+            keywords = source.keywords or tuple(
+                urlsplit(url).netloc or url for url in source.urls
+            )
+            if not keywords:
+                keywords = (f"article {source.position}",)
+            planned.append(
+                PlannedArticle(
+                    index=source.position,
+                    topic=keywords[0],
+                    keywords=list(keywords),
+                    author=self._rng.choice(authors).name,
+                    format=article_format.name,
                 )
-            if len(indexes) != len(set(indexes)) or set(indexes) != expected:
-                raise ModelRetry(
-                    "Article indexes must be exactly "
-                    f"{sorted(expected)} but were {indexes}."
-                )
-            if not plan.title.strip():
-                raise ModelRetry("The issue title must not be empty.")
+            )
 
-            for article in plan.articles:
-                if not article.topic.strip():
-                    raise ModelRetry(
-                        f"Article {article.index} has an empty topic."
-                    )
-                if not article.keywords:
-                    raise ModelRetry(
-                        f"Article {article.index} needs at least one keyword."
-                    )
-                if article.author not in ctx.deps.author_names:
-                    raise ModelRetry(
-                        f"Unknown author {article.author!r} for article "
-                        f"{article.index}. Use one of "
-                        f"{sorted(ctx.deps.author_names)}."
-                    )
-                if article.format not in ctx.deps.format_names:
-                    raise ModelRetry(
-                        f"Unknown format {article.format!r} for article "
-                        f"{article.index}. Use one of "
-                        f"{sorted(ctx.deps.format_names)}."
-                    )
-            return plan
-
-    async def plan(self, request: PlanRequest) -> MagazinePlan:
-        prompt = build_mapper_prompt(request)
-        logger.debug("Mapper prompt:\n%s", prompt)
-        result = await self._agent.run(
-            prompt,
-            deps=MapperDeps(
-                article_count=len(request.articles),
-                author_names=self._author_names,
-                format_names=self._format_names,
+        return MagazinePlan(
+            title=(
+                f"{request.magazine_name} - Issue #{request.issue_number}"
             ),
+            articles=planned,
         )
-        logger.debug("Mapper output: %s", result.output)
-        return result.output
 
 
 class PydanticWriter:
@@ -172,7 +156,7 @@ class PydanticWriter:
         )
 
     async def write(self, prompt: str) -> str:
-        logger.debug("Writer prompt:\n%s", prompt)
+        logger.info("Writer prompt:\n%s", prompt)
         result = await self._agent.run(prompt)
         logger.debug("Writer output:\n%s", result.output)
         article = _clean_markdown(result.output)
@@ -181,26 +165,37 @@ class PydanticWriter:
         return article
 
 
-@dataclass(frozen=True)
-class NotAgentResult:
-    """Minimal stand-in for PydanticAI's ``AgentRunResult``."""
+class PydanticInterviewer:
+    """Interviewer agent: writes articles using the interview format."""
 
-    output: str
+    def __init__(self, settings: Settings):
+        self._agent: Agent[None, str] = Agent(
+            model=_build_model(settings, settings.interviewer_model),
+            output_type=str,
+            instructions=INTERVIEWER_INSTRUCTIONS,
+            retries=2,
+            model_settings=_model_settings(settings),
+            name="interviewer",
+        )
 
-
-class NotAgent(Generic[InputT]):
-    """Mimic ``Agent.run(...).output`` with a pure, synchronous function."""
-
-    def __init__(self, function: Callable[[InputT], str]):
-        self._function = function
-
-    async def run(self, input: InputT) -> NotAgentResult:
-        return NotAgentResult(output=self._function(input))
+    async def write(self, prompt: str) -> str:
+        logger.info("Interviewer prompt:\n%s", prompt)
+        result = await self._agent.run(prompt)
+        logger.debug("Interviewer output:\n%s", result.output)
+        article = _clean_markdown(result.output)
+        if not article:
+            raise RuntimeError(
+                "The interviewer agent returned an empty article."
+            )
+        return article
 
 
 def concatenate_articles(request: AssemblyRequest) -> str:
-    """Reducer: concatenate the article Markdown and nothing else."""
+    """Reducer: add the issue H1, then concatenate the article Markdown."""
+    header = (
+        f"# {request.magazine_name} - Issue #{request.issue_number}"
+    )
     articles = [article.markdown.strip() for article in request.articles]
     if not articles:
-        return ""
-    return "\n\n".join(articles).rstrip() + "\n"
+        return header + "\n"
+    return "\n\n".join([header, *articles]).rstrip() + "\n"

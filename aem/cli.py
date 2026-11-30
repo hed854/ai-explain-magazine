@@ -17,8 +17,9 @@ from rich.text import Text
 
 from . import __version__
 from .agents import (
+    MapperNotAgent,
     NotAgent,
-    PydanticMapper,
+    PydanticInterviewer,
     PydanticWriter,
     concatenate_articles,
 )
@@ -248,8 +249,8 @@ def cmd_self_check(args: argparse.Namespace, console: Console) -> int:
     config_body.append(settings.base_url)
     config_body.append("\nAPI key       ", style="dim")
     config_body.append("set" if settings.api_key else "not set")
-    config_body.append("\nMapper model  ", style="dim")
-    config_body.append(settings.mapper_model)
+    config_body.append("\nInterviewer   ", style="dim")
+    config_body.append(settings.interviewer_model)
     config_body.append("\nWriter model  ", style="dim")
     config_body.append(settings.writer_model)
     config_body.append("\nLog level     ", style="dim")
@@ -665,15 +666,29 @@ def cmd_generate_issue(args: argparse.Namespace, console: Console) -> int:
             console,
             level=settings.log_level,
         )
-        if not skip_check:
+        if not dry_run:
+            logger.info(
+                "Generation timeout: %ss per attempt, %d retry(ies)",
+                settings.generation_timeout,
+                settings.generation_retries,
+            )
+        if not skip_check and not dry_run:
             if not _preflight_lm_studio(settings, console, logger):
                 return 1
 
-        mapper = PydanticMapper(settings, authors.values(), formats.values())
+        mapper = MapperNotAgent()
         writer = PydanticWriter(settings)
+        interviewer = PydanticInterviewer(settings)
         reducer = NotAgent(concatenate_articles)
         pipeline = MagazinePipeline(
-            db, authors, formats, mapper, writer, reducer, logger=logger
+            db,
+            authors,
+            formats,
+            mapper,
+            writer,
+            interviewer,
+            reducer,
+            logger=logger,
         )
 
         try:

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import time
 from dataclasses import dataclass
 from typing import Callable, Protocol
 
@@ -27,21 +28,42 @@ from .schemas import MagazinePlan, PlannedArticle
 from .storage import write_text_atomic
 
 ProgressCallback = Callable[[str], None]
+INTERVIEW_FORMAT_NAME = "interview"
 
 
 def _noop(_: str) -> None:
     return None
 
 
+def _format_duration(seconds: float) -> str:
+    if seconds < 60:
+        return f"{seconds:.2f}s"
+    minutes, seconds = divmod(seconds, 60)
+    if minutes < 60:
+        return f"{int(minutes)}m {seconds:.2f}s"
+    hours, minutes = divmod(minutes, 60)
+    return f"{int(hours)}h {int(minutes)}m {seconds:.2f}s"
+
+
 class PipelineError(RuntimeError):
     """Raised when the generation pipeline cannot produce a valid issue."""
 
 
+class MapperResult(Protocol):
+    output: MagazinePlan
+
+
 class MapperAgent(Protocol):
-    async def plan(self, request: PlanRequest) -> MagazinePlan: ...
+    """Minimal PydanticAI Agent-compatible mapper interface."""
+
+    async def run(self, request: PlanRequest) -> MapperResult: ...
 
 
 class WriterAgent(Protocol):
+    async def write(self, prompt: str) -> str: ...
+
+
+class InterviewerAgent(Protocol):
     async def write(self, prompt: str) -> str: ...
 
 
@@ -74,6 +96,7 @@ class MagazinePipeline:
         formats: dict[str, Format],
         mapper: MapperAgent,
         writer: WriterAgent,
+        interviewer: InterviewerAgent,
         reducer: ReducerAgent,
         logger: logging.Logger | None = None,
     ):
@@ -82,6 +105,7 @@ class MagazinePipeline:
         self._formats = formats
         self._mapper = mapper
         self._writer = writer
+        self._interviewer = interviewer
         self._reducer = reducer
         self._logger = logger or logging.getLogger(__name__)
 
@@ -96,6 +120,7 @@ class MagazinePipeline:
         """Run the full pipeline and write the final Markdown file."""
         articles, request = self._prepare(magazine, issue)
         self._db.set_issue_status(issue.id, "generating")
+        generation_started = time.perf_counter()
         self._logger.info(
             "Starting generation of %s issue #%d (%d article(s))",
             magazine.name,
@@ -106,7 +131,12 @@ class MagazinePipeline:
         try:
             progress("Mapper agent: planning topics, authors and formats...")
             self._logger.info("Mapper agent: planning %d article(s)", len(articles))
+            mapper_started = time.perf_counter()
             plan, entries = await self._plan(request, articles)
+            self._logger.info(
+                "Mapper finished in %s",
+                _format_duration(time.perf_counter() - mapper_started),
+            )
             self._logger.info(
                 "Mapper plan: issue title %r; %s",
                 plan.title,
@@ -134,23 +164,35 @@ class MagazinePipeline:
             generated: list[GeneratedArticle] = []
             total = len(entries)
             for index, entry in enumerate(entries, start=1):
+                is_interview = (
+                    entry.article_format.name.strip().casefold()
+                    == INTERVIEW_FORMAT_NAME
+                )
+                agent = (
+                    self._interviewer if is_interview else self._writer
+                )
+                agent_label = "Interviewer" if is_interview else "Writer"
                 progress(
-                    f"Writer {index}/{total}: {entry.author.name} "
+                    f"{agent_label} {index}/{total}: {entry.author.name} "
                     f"x {entry.article_format.name} - {entry.planned.topic}"
                 )
                 self._logger.info(
-                    "Writer %d/%d started (author=%s, format=%s, topic=%r)",
+                    "%s %d/%d started (author=%s, format=%s, topic=%r)",
+                    agent_label,
                     index,
                     total,
                     entry.author.name,
                     entry.article_format.name,
                     entry.planned.topic,
                 )
-                markdown = await self._writer.write(entry.prompt)
+                step_started = time.perf_counter()
+                markdown = await agent.write(entry.prompt)
                 self._logger.info(
-                    "Writer %d/%d finished (%d characters)",
+                    "%s %d/%d finished in %s (%d characters)",
+                    agent_label,
                     index,
                     total,
+                    _format_duration(time.perf_counter() - step_started),
                     len(markdown),
                 )
                 generated.append(
@@ -168,6 +210,7 @@ class MagazinePipeline:
                 "Reducer: concatenating %d article(s) (no LLM)",
                 len(generated),
             )
+            reducer_started = time.perf_counter()
             reducer_result = await self._reducer.run(
                 AssemblyRequest(
                     magazine_name=magazine.name,
@@ -182,7 +225,9 @@ class MagazinePipeline:
                 raise PipelineError("The reducer returned an empty magazine.")
             self._logger.debug("Assembled magazine:\n%s", assembled)
             self._logger.info(
-                "Reducer finished (%d characters)", len(assembled)
+                "Reducer finished in %s (%d characters)",
+                _format_duration(time.perf_counter() - reducer_started),
+                len(assembled),
             )
 
             final_markdown = assembled.rstrip() + "\n"
@@ -192,6 +237,10 @@ class MagazinePipeline:
                 issue.id, "generated", generated_at=utc_now()
             )
             self._logger.info("Magazine written to %s", markdown_path)
+            self._logger.info(
+                "Generation finished in %s",
+                _format_duration(time.perf_counter() - generation_started),
+            )
             progress("Done.")
 
             updated_issue = self._db.get_issue(issue.id) or issue
@@ -203,10 +252,15 @@ class MagazinePipeline:
             )
         except BaseException as exc:
             self._db.set_issue_status(issue.id, "failed")
+            elapsed = _format_duration(
+                time.perf_counter() - generation_started
+            )
             if isinstance(exc, Exception):
-                self._logger.exception("Generation failed")
+                self._logger.exception("Generation failed after %s", elapsed)
             else:
-                self._logger.warning("Generation interrupted")
+                self._logger.warning(
+                    "Generation interrupted after %s", elapsed
+                )
             raise
 
     async def dry_run(
@@ -219,7 +273,12 @@ class MagazinePipeline:
         articles, request = self._prepare(magazine, issue)
         progress("Mapper agent: planning topics, authors and formats (dry run)...")
         self._logger.info("Dry run: mapper agent planning %d article(s)", len(articles))
+        dry_started = time.perf_counter()
         plan, entries = await self._plan(request, articles)
+        self._logger.info(
+            "Dry run: mapper finished in %s",
+            _format_duration(time.perf_counter() - dry_started),
+        )
         self._logger.info("Dry run: issue title would be %r", plan.title)
         return DryRunResult(
             title=plan.title,
@@ -273,7 +332,7 @@ class MagazinePipeline:
         request: PlanRequest,
         articles: list[Article],
     ) -> tuple[MagazinePlan, list[_PlanEntry]]:
-        plan = await self._mapper.plan(request)
+        plan = (await self._mapper.run(request)).output
 
         by_position: dict[int, PlannedArticle] = {}
         for planned in plan.articles:

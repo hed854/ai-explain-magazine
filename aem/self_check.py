@@ -161,7 +161,7 @@ def _configured_models(
     settings: Settings,
 ) -> Iterable[tuple[str, str]]:
     return (
-        ("Mapper model", settings.mapper_model),
+        ("Interviewer model", settings.interviewer_model),
         ("Writer model", settings.writer_model),
     )
 

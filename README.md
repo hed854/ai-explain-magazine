@@ -4,23 +4,28 @@ A local-first Markdown magazine generator. A magazine issue is written by a
 small PydanticAI pipeline running against an OpenAI-compatible local server
 (LM Studio by default):
 
-1. **Mapper agent** (IBM Granite) reads the sources of every requested article,
-   derives a topic and keywords, and picks an author voice and an article
-   format for each one.
-2. **Writer agents** (Gemma 12B QAT) each write one article from a consolidated
-   article prompt. They run **sequentially**, never in parallel.
-3. **Reducer** is a deterministic `NotAgent`: it implements the same minimal
-   `await agent.run(input).output` interface as a PydanticAI agent but simply
-   concatenates the article Markdown. No LLM is involved.
+1. **Mapper** is a deterministic `NotAgent`. It derives a topic and keywords
+   from the supplied sources, draws author voices **with replacement**, and
+   draws article formats **without replacement**. If an issue has more articles
+   than available formats, generation fails with a clear error.
+2. **Interviewer Agent** (IBM Granite) writes the article when the mapper chose
+   the `interview` format.
+3. **Writer Agent** (Gemma 12B QAT) writes articles for the other formats. It
+   runs **sequentially**, never in parallel with the interviewer.
+4. **Reducer** is a deterministic `NotAgent`: it implements the same minimal
+   `await agent.run(input).output` interface as a PydanticAI agent, writes an
+   H1 with the magazine name and issue number, then concatenates the article
+   Markdown. No LLM is involved.
 
-The pipeline is deliberately linear: `mapper -> writer 1 -> ... -> writer N ->
-reducer`. This keeps the memory footprint suitable for an 8 GB VRAM machine.
+The pipeline is deliberately linear:
+`mapper -> (interviewer or writer) 1 -> ... -> N -> reducer`. This keeps the
+memory footprint suitable for an 8 GB VRAM machine.
 
 ## Requirements
 
 - Python 3.11+ (tested with 3.13)
 - LM Studio (or any OpenAI-compatible endpoint) serving:
-  - a mapper model such as IBM Granite,
+  - an interviewer model such as IBM Granite,
   - a writer model such as Gemma 12B QAT.
 - No internet access is required by the app itself.
 
@@ -46,12 +51,14 @@ cp .env.example .env
 ```dotenv
 AEM_BASE_URL=http://localhost:1234/v1
 AEM_API_KEY=lm-studio
-AEM_MAPPER_MODEL=ibm/granite-3.3-8b-instruct
+AEM_INTERVIEWER_MODEL=ibm/granite-3.3-8b-instruct
 AEM_WRITER_MODEL=google/gemma-3-12b
+AEM_GENERATION_TIMEOUT=1800
+AEM_GENERATION_RETRIES=0
 AEM_LOG_LEVEL=INFO
 ```
 
-Run the CLI with `python -m aem ...`. 
+Run the CLI with `python -m aem ...`.
 
 ## Quick start
 
@@ -80,7 +87,7 @@ The final issue is written to:
 ```
 data/library/<magazine-slug>/<issue-number>/
 ├── issue-001.md      # final Markdown magazine
-└── generation.log    # generation log (appended on each run)
+└── generation.log    # generation log (recreated on each run)
 ```
 
 ## Commands
@@ -95,13 +102,13 @@ data/library/<magazine-slug>/<issue-number>/
 | `python -m aem list formats` | Show the article format prompt catalog. |
 | `python -m aem delete issue` | Delete an issue's database rows and working directory, after a warning. |
 | `python -m aem delete magazine` | Delete a magazine, all its issues from the database and the whole directory, after a big warning. |
-| `python -m aem generate issue` | Run the mapper, then each writer sequentially, then concatenate the articles. |
+| `python -m aem generate issue` | Run the mapper, then the interviewer or writer for each article sequentially, then concatenate. |
 | `python -m aem generate issue --dry-run` | Run only the mapper and print the consolidated article prompts. Writes no file and changes nothing in the database. |
 | `python -m aem self-check` | Read `.env`, query the LM Studio `/models` endpoint, verify the configured models, prompt catalogs and database. Exits non-zero on errors. |
 
-`--dry-run` still needs the mapper model because choosing author voices and
-formats is the mapper's job. Generation runs the LM Studio reachability check
-first; use `--skip-check` to bypass it.
+`--dry-run` only runs the deterministic mapper, so it does not need LM Studio.
+Full generation runs the LM Studio reachability check first; use
+`--skip-check` to bypass it.
 
 Whenever a command needs a magazine (`new issue`, `list issues`, `delete ...`,
 `generate issue`), the CLI shows a **Current magazine** panel with its name,
@@ -116,11 +123,26 @@ python -m aem self-check
 python -m aem self-check --timeout 10
 ```
 
-It checks the endpoint (`AEM_BASE_URL`), the mapper/writer model IDs, the
+It checks the endpoint (`AEM_BASE_URL`), the interviewer/writer model IDs, the
 author and format prompt directories, and the SQLite database. Missing models
 are reported as warnings because LM Studio may load them on demand. If
 `AEM_BASE_URL` has no path, `/v1` is appended automatically; custom paths are
 preserved as-is. The timeout defaults to `AEM_CHECK_TIMEOUT` (5 seconds).
+
+### Generation timeout
+
+Each writer/interviewer request has a per-attempt deadline:
+
+| Setting | Default | Meaning |
+| --- | --- | --- |
+| `AEM_GENERATION_TIMEOUT` | `1800` | Seconds allowed for one model request. Raise it on slow hardware (an 8 GB VRAM machine may need 3600 or more). |
+| `AEM_GENERATION_RETRIES` | `0` | Retries per request. Keep `0`: retrying a timeout restarts the whole article from scratch. |
+
+Both are passed to PydanticAI as model settings. Without them the OpenAI SDK
+uses a 600-second timeout and retries twice, so a long local generation is
+silently cut off after 30 minutes and the pipeline reports
+`ModelTimeoutError` (visible in `generation.log` even though LM Studio keeps
+generating). If your articles take longer, increase `AEM_GENERATION_TIMEOUT`.
 
 ### Logging
 
@@ -130,8 +152,8 @@ preserved as-is. The timeout defaults to `AEM_CHECK_TIMEOUT` (5 seconds).
 | --- | --- |
 | `ERROR` | Exceptions only. |
 | `WARNING` | Missing or unverifiable information. |
-| `INFO` | Mapper decisions (topic, author, format), active agent, high-level pipeline steps. Default. |
-| `DEBUG` | Everything else: prompts, model output, SQL operations. |
+| `INFO` | Mapper assignments (topic, author, format), active agent, writer/interviewer prompts, step durations, high-level pipeline steps. Default. |
+| `DEBUG` | Everything else: model output, SQL operations. |
 
 Each issue still writes `generation.log` in its working directory. The log
 level applies to that file and to the Rich console output.
@@ -166,20 +188,24 @@ The article should follow this format: {format.prompt}
 The article should also follow the editorial requirements: {magazine.prompt}
 ```
 
-`topic` and `keywords` come from the mapper, `sources` combines the user's URLs
-and keywords, and the author/format/magazine prompts come from their respective
-files. The URLs are forwarded as references; this prototype does not scrape the
-pages itself.
+`topic` and `keywords` come from the mapper (first input keyword as topic, all
+input keywords as keywords; URL hosts are used when only URLs were supplied).
+`sources` combines the user's URLs and keywords, and the author/format/magazine
+prompts come from their respective files. The URLs are forwarded as references;
+this prototype does not scrape the pages itself.
 
 ## Default author and format stubs
 
-The repository ships the stubs from the specification:
+The repository ships these stubs:
 
 - `data/authors/it-teacher.md`
 - `data/authors/golden-retriever.md`
 - `data/formats/terminology.md`
 - `data/formats/deep-dive.md`
+- `data/formats/interview.md`
 
+When the random mapper selects the `interview` format, the pipeline routes that
+article to the IBM Granite Interviewer Agent instead of the Gemma Writer Agent.
 Add or remove files to change the catalogs; no database change is needed.
 
 ## Tests
@@ -191,9 +217,9 @@ python -m unittest discover -s tests -v
 ```
 
 They cover migrations, storage, prompt consolidation, issue/article
-transactions, cascade deletion, dry-run behavior, linear writer ordering,
-reducer concatenation, log-level filtering, status transitions and failure
-handling.
+transactions, cascade deletion, random mapper draws, format exhaustion,
+interviewer routing, dry-run behavior, linear writer ordering, reducer
+concatenation, log-level filtering, status transitions and failure handling.
 
 ## Docker
 

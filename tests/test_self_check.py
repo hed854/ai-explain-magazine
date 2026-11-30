@@ -68,7 +68,7 @@ class SelfCheckTests(unittest.TestCase):
             db_path=data / "aem.db",
             base_url=base_url,
             api_key="test-key",
-            mapper_model="ibm/granite",
+            interviewer_model="ibm/granite",
             writer_model="google/gemma",
             temperature=0.0,
             check_timeout=2.0,
@@ -95,7 +95,7 @@ class SelfCheckTests(unittest.TestCase):
             [
                 "LM Studio endpoint",
                 "Available models",
-                "Mapper model",
+                "Interviewer model",
                 "Writer model",
             ],
         )
@@ -105,7 +105,7 @@ class SelfCheckTests(unittest.TestCase):
         results = check_lm_studio(self._settings(base_url))
         by_name = {result.name: result for result in results}
 
-        self.assertIs(by_name["Mapper model"].status, CheckStatus.OK)
+        self.assertIs(by_name["Interviewer model"].status, CheckStatus.OK)
         self.assertIs(by_name["Writer model"].status, CheckStatus.WARNING)
         self.assertIn("google/gemma", by_name["Writer model"].detail)
 

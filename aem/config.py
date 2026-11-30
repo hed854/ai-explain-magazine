@@ -12,8 +12,12 @@ from dotenv import find_dotenv, load_dotenv
 
 DEFAULT_BASE_URL = "http://localhost:1234/v1"
 DEFAULT_CHECK_TIMEOUT = 5.0
+# Per-attempt generation deadline in seconds. The OpenAI SDK defaults to 600s
+# and retries twice, which silently caps a slow local generation at 30 minutes.
+DEFAULT_GENERATION_TIMEOUT = 1800.0
+DEFAULT_GENERATION_RETRIES = 0
 DEFAULT_API_KEY = "lm-studio"
-DEFAULT_MAPPER_MODEL = "ibm/granite-3.3-8b-instruct"
+DEFAULT_INTERVIEWER_MODEL = "ibm/granite-3.3-8b-instruct"
 DEFAULT_WRITER_MODEL = "google/gemma-3-12b"
 DEFAULT_LOG_LEVEL = "INFO"
 
@@ -40,6 +44,16 @@ def _env_float(name: str) -> float | None:
         return float(raw)
     except ValueError as exc:
         raise ValueError(f"{name} must be a number, got {raw!r}") from exc
+
+
+def _env_int(name: str) -> int | None:
+    raw = os.getenv(name)
+    if raw is None or not raw.strip():
+        return None
+    try:
+        return int(raw)
+    except ValueError as exc:
+        raise ValueError(f"{name} must be an integer, got {raw!r}") from exc
 
 
 def _env_log_level() -> int:
@@ -86,9 +100,11 @@ class Settings:
     db_path: Path
     base_url: str
     api_key: str
-    mapper_model: str
+    interviewer_model: str
     writer_model: str
     temperature: float | None = None
+    generation_timeout: float = DEFAULT_GENERATION_TIMEOUT
+    generation_retries: int = DEFAULT_GENERATION_RETRIES
     check_timeout: float = DEFAULT_CHECK_TIMEOUT
     log_level: int = logging.INFO
 
@@ -106,6 +122,18 @@ class Settings:
         formats_dir = _env_path("AEM_FORMATS_DIR", data_dir / "formats")
         db_path = _env_path("AEM_DB_PATH", data_dir / "aem.db")
 
+        generation_timeout = _env_float("AEM_GENERATION_TIMEOUT")
+        if generation_timeout is not None and generation_timeout <= 0:
+            raise ValueError(
+                "AEM_GENERATION_TIMEOUT must be greater than zero"
+            )
+
+        generation_retries = _env_int("AEM_GENERATION_RETRIES")
+        if generation_retries is not None and generation_retries < 0:
+            raise ValueError(
+                "AEM_GENERATION_RETRIES must be zero or greater"
+            )
+
         check_timeout = _env_float("AEM_CHECK_TIMEOUT")
         if check_timeout is not None and check_timeout <= 0:
             raise ValueError("AEM_CHECK_TIMEOUT must be greater than zero")
@@ -121,11 +149,21 @@ class Settings:
             ),
             api_key=os.getenv("AEM_API_KEY", DEFAULT_API_KEY).strip()
             or DEFAULT_API_KEY,
-            mapper_model=os.getenv("AEM_MAPPER_MODEL", DEFAULT_MAPPER_MODEL).strip()
-            or DEFAULT_MAPPER_MODEL,
+            interviewer_model=os.getenv(
+                "AEM_INTERVIEWER_MODEL", DEFAULT_INTERVIEWER_MODEL
+            ).strip()
+            or DEFAULT_INTERVIEWER_MODEL,
             writer_model=os.getenv("AEM_WRITER_MODEL", DEFAULT_WRITER_MODEL).strip()
             or DEFAULT_WRITER_MODEL,
             temperature=_env_float("AEM_TEMPERATURE"),
+            generation_timeout=(
+                generation_timeout or DEFAULT_GENERATION_TIMEOUT
+            ),
+            generation_retries=(
+                DEFAULT_GENERATION_RETRIES
+                if generation_retries is None
+                else generation_retries
+            ),
             check_timeout=check_timeout or DEFAULT_CHECK_TIMEOUT,
             log_level=_env_log_level(),
         )

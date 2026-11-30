@@ -2,15 +2,9 @@ from __future__ import annotations
 
 import unittest
 
-from aem.models import (
-    ArticleSourceView,
-    Author,
-    Format,
-    PlanRequest,
-)
 from aem.prompts import (
+    INTERVIEWER_INSTRUCTIONS,
     build_article_prompt,
-    build_mapper_prompt,
     format_sources,
 )
 
@@ -54,34 +48,9 @@ class PromptTests(unittest.TestCase):
         )
         self.assertIn("No specific editorial requirements.", prompt)
 
-    def test_mapper_prompt_contains_every_source(self) -> None:
-        request = PlanRequest(
-            magazine_name="Test Magazine",
-            magazine_prompt="editorial line",
-            issue_number=3,
-            articles=(
-                ArticleSourceView(
-                    position=1,
-                    keywords=("alpha",),
-                    urls=(),
-                ),
-                ArticleSourceView(
-                    position=2,
-                    keywords=(),
-                    urls=("https://example.com",),
-                ),
-            ),
-            authors=(Author("it-teacher", "technical"),),
-            formats=(Format("deep-dive", "long form"),),
-        )
-        prompt = build_mapper_prompt(request)
-        self.assertIn("Test Magazine", prompt)
-        self.assertIn("ISSUE: #3", prompt)
-        self.assertIn("ARTICLES TO PLAN: 2", prompt)
-        self.assertIn("--- ARTICLE 1 ---", prompt)
-        self.assertIn("keywords: alpha", prompt)
-        self.assertIn("urls: https://example.com", prompt)
-        self.assertIn("Return exactly 2 planned article(s)", prompt)
+    def test_interviewer_instructions_require_interview_structure(self) -> None:
+        self.assertIn("interview", INTERVIEWER_INSTRUCTIONS.lower())
+        self.assertIn("question", INTERVIEWER_INSTRUCTIONS.lower())
 
 
 if __name__ == "__main__":

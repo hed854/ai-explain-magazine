@@ -1,38 +1,12 @@
-"""Prompt consolidation for the mapper and writer agents."""
+"""Prompt consolidation for the interviewer and writer agents."""
 
 from __future__ import annotations
-
-from .models import PlanRequest
 
 ARTICLE_PROMPT_TEMPLATE = """Write an article about {topic} ({keywords}).
 You write as {author_prompt}.
 Main sources (visit websites): {sources}
 The article should follow this format: {format_prompt}
 The article should also follow the editorial requirements: {magazine_prompt}
-"""
-
-MAPPER_INSTRUCTIONS = """\
-You are the mapper agent of a local-first markdown magazine. Your job is to \
-turn the sources supplied for each article into a concrete plan.
-
-For every source article, you must:
-1. Derive a specific, interesting topic from its keywords and URLs.
-2. Produce 4 to 8 keywords that define the angle of the article.
-3. Pick exactly one author voice from the AUTHORS catalog.
-4. Pick exactly one article format from the FORMATS catalog.
-
-Rules:
-- Plan exactly the requested number of articles and keep their 1-based order.
-- Use only the exact author and format names from the catalogs.
-- Match the author voice and format to the sources and the editorial line.
-- Do not merge or drop source articles.
-- Give the issue a short, specific title.
-
-AUTHORS
-{authors}
-
-FORMATS
-{formats}
 """
 
 WRITER_INSTRUCTIONS = """\
@@ -48,6 +22,21 @@ the whole document.
 - Do not invent precise facts, quotes, dates or statistics. If the sources are \
 only keywords or URLs you cannot read, write carefully and generically.
 """
+
+INTERVIEWER_INSTRUCTIONS = """\
+You are a magazine interviewer. The article is an interview between a \
+journalist and a topic expert. Follow the article prompt exactly: topic, \
+sources, author voice, interview format and editorial requirements.
+
+Rules:
+- Write the finished interview in Markdown, starting with a level-2 heading.
+- Follow the question-and-answer structure requested by the format prompt.
+- Keep the journalist and the expert consistent throughout the interview.
+- Return only the interview: no preamble, no explanation, no code fence.
+- Do not invent precise facts, quotes, dates or statistics. Base the answers \
+on the supplied sources; if they are only keywords or URLs, stay generic.
+"""
+
 
 def format_sources(urls: tuple[str, ...] | list[str], keywords: tuple[str, ...] | list[str]) -> str:
     """Render the user sources for the article prompt."""
@@ -78,28 +67,3 @@ def build_article_prompt(
         magazine_prompt=magazine_prompt.strip()
         or "No specific editorial requirements.",
     )
-
-
-def build_mapper_prompt(request: PlanRequest) -> str:
-    lines = [
-        f"MAGAZINE: {request.magazine_name}",
-        f"ISSUE: #{request.issue_number}",
-        "EDITORIAL REQUIREMENTS:",
-        request.magazine_prompt.strip() or "(none provided)",
-        "",
-        f"ARTICLES TO PLAN: {len(request.articles)}",
-    ]
-    for article in request.articles:
-        lines.append(f"--- ARTICLE {article.position} ---")
-        lines.append("keywords: " + (", ".join(article.keywords) or "(none)"))
-        lines.append("urls: " + (", ".join(article.urls) or "(none)"))
-    lines.extend(
-        [
-            "",
-            f"Return exactly {len(request.articles)} planned article(s), "
-            "using the same 1-based indexes.",
-            "Choose one author and one format per article from the catalogs "
-            "in your instructions.",
-        ]
-    )
-    return "\n".join(lines)

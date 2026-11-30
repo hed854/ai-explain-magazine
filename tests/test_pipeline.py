@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import io
 import logging
 import tempfile
 import unittest
@@ -40,10 +41,10 @@ class RecordingMapper:
         self.order = order if order is not None else []
         self.requests: list[PlanRequest] = []
 
-    async def plan(self, request: PlanRequest) -> MagazinePlan:
+    async def run(self, request: PlanRequest) -> SimpleNamespace:
         self.order.append("mapper")
         self.requests.append(request)
-        return self.plan_factory(request)
+        return SimpleNamespace(output=self.plan_factory(request))
 
 
 class RecordingWriter:
@@ -58,6 +59,18 @@ class RecordingWriter:
         if self.error is not None:
             raise self.error
         return f"## Article {len(self.prompts)}\n\nBody {len(self.prompts)}."
+
+
+class RecordingInterviewer(RecordingWriter):
+    async def write(self, prompt: str) -> str:
+        self.order.append("interviewer")
+        self.prompts.append(prompt)
+        if self.error is not None:
+            raise self.error
+        return (
+            f"## Interview {len(self.prompts)}\n\n"
+            f"**Q:** Question?\n\n**A:** Answer {len(self.prompts)}."
+        )
 
 
 class RecordingReducer:
@@ -110,6 +123,7 @@ class PipelineTests(unittest.IsolatedAsyncioTestCase):
         self.formats = {
             "terminology": Format("terminology", "explain 10 terms."),
             "deep-dive": Format("deep-dive", "long-form piece."),
+            "interview": Format("interview", "Q&A interview."),
         }
         self.logger = logging.getLogger(f"tests.pipeline.{id(self)}")
         self.logger.addHandler(logging.NullHandler())
@@ -119,13 +133,16 @@ class PipelineTests(unittest.IsolatedAsyncioTestCase):
         self.db.close()
         self._temporary.cleanup()
 
-    def pipeline(self, mapper, writer, reducer) -> MagazinePipeline:
+    def pipeline(
+        self, mapper, writer, reducer, interviewer=None
+    ) -> MagazinePipeline:
         return MagazinePipeline(
             self.db,
             self.authors,
             self.formats,
             mapper,
             writer,
+            interviewer or RecordingInterviewer(),
             reducer,
             logger=self.logger,
         )
@@ -177,6 +194,74 @@ class PipelineTests(unittest.IsolatedAsyncioTestCase):
             [article.position for article in reducer.requests[0].articles],
             [1, 2],
         )
+
+    async def test_generate_logs_step_durations(self) -> None:
+        stream = io.StringIO()
+        logger = logging.getLogger(f"tests.timing.{id(self)}")
+        logger.handlers.clear()
+        logger.propagate = False
+        logger.setLevel(logging.INFO)
+        logger.addHandler(logging.StreamHandler(stream))
+
+        pipeline = MagazinePipeline(
+            self.db,
+            self.authors,
+            self.formats,
+            RecordingMapper(),
+            RecordingWriter(),
+            RecordingInterviewer(),
+            RecordingReducer(),
+            logger=logger,
+        )
+        await pipeline.generate(self.magazine, self.issue)
+
+        output = stream.getvalue()
+        self.assertIn("Mapper finished in", output)
+        self.assertIn("Writer 1/2 finished in", output)
+        self.assertIn("Writer 2/2 finished in", output)
+        self.assertIn("Reducer finished in", output)
+        self.assertIn("Generation finished in", output)
+
+    async def test_interview_format_uses_interviewer_agent(self) -> None:
+        def mixed_plan(request: PlanRequest) -> MagazinePlan:
+            return MagazinePlan(
+                title="Mixed",
+                articles=[
+                    PlannedArticle(
+                        index=1,
+                        topic="Interview topic",
+                        keywords=["alpha"],
+                        author="it-teacher",
+                        format="interview",
+                    ),
+                    PlannedArticle(
+                        index=2,
+                        topic="Written topic",
+                        keywords=["beta"],
+                        author="golden-retriever",
+                        format="terminology",
+                    ),
+                ],
+            )
+
+        order: list[str] = []
+        interviewer = RecordingInterviewer(order=order)
+        writer = RecordingWriter(order=order)
+        result = await self.pipeline(
+            RecordingMapper(plan_factory=mixed_plan, order=order),
+            writer,
+            RecordingReducer(order=order),
+            interviewer=interviewer,
+        ).generate(self.magazine, self.issue)
+
+        self.assertEqual(
+            order, ["mapper", "interviewer", "writer", "reducer"]
+        )
+        self.assertEqual(len(interviewer.prompts), 1)
+        self.assertEqual(len(writer.prompts), 1)
+        self.assertIn("Interview topic", interviewer.prompts[0])
+        self.assertIn("Written topic", writer.prompts[0])
+        self.assertIn("**Q:**", result.markdown)
 
     async def test_writers_run_in_article_order_even_if_mapper_reorders(
         self,

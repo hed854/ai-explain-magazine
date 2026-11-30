@@ -7,6 +7,8 @@ from unittest.mock import patch
 
 from aem.config import (
     DEFAULT_BASE_URL,
+    Settings,
+    _env_int,
     _env_log_level,
     normalize_base_url,
 )
@@ -52,6 +54,33 @@ class ConfigTests(unittest.TestCase):
         with patch.dict(os.environ, {"AEM_LOG_LEVEL": "LOUD"}):
             with self.assertRaises(ValueError):
                 _env_log_level()
+
+    def test_generation_settings_from_env(self) -> None:
+        with patch.dict(
+            os.environ,
+            {
+                "AEM_GENERATION_TIMEOUT": "3600",
+                "AEM_GENERATION_RETRIES": "1",
+            },
+        ):
+            settings = Settings.from_env()
+        self.assertEqual(settings.generation_timeout, 3600.0)
+        self.assertEqual(settings.generation_retries, 1)
+
+    def test_generation_timeout_must_be_positive(self) -> None:
+        with patch.dict(os.environ, {"AEM_GENERATION_TIMEOUT": "0"}):
+            with self.assertRaises(ValueError):
+                Settings.from_env()
+
+    def test_generation_retries_must_not_be_negative(self) -> None:
+        with patch.dict(os.environ, {"AEM_GENERATION_RETRIES": "-1"}):
+            with self.assertRaises(ValueError):
+                Settings.from_env()
+
+    def test_env_int_rejects_non_numeric_values(self) -> None:
+        with patch.dict(os.environ, {"AEM_GENERATION_RETRIES": "lots"}):
+            with self.assertRaises(ValueError):
+                _env_int("AEM_GENERATION_RETRIES")
 
 
 if __name__ == "__main__":

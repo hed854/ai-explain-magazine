@@ -1,0 +1,2 @@
+Interview between a journalist and a topic expert (choose the name according to context, but don't copy the names from sources). 
+The interview questions and answers should use casual speech. Don't use tables or numbered lists or bullet points. Add glimpses of a the expert daily life (life events, experiments, coaching, writing books, commuting to work) to make it more believable.
