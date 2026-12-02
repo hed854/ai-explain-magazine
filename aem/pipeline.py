@@ -1,18 +1,21 @@
-"""Linear generation pipeline: mapper -> writers -> reducer."""
+"""Linear generation pipeline: mapper -> per-article steps -> reducer."""
 
 from __future__ import annotations
 
 import logging
 import time
-from dataclasses import dataclass
-from typing import Callable, Protocol
+from dataclasses import dataclass, replace
+from typing import Callable, Protocol, Sequence
 
+from .agents import Agent
 from .db import Database, utc_now
 from .models import (
     Article,
+    ArticleMetadata,
     ArticlePlanUpdate,
     ArticlePromptPreview,
     ArticleSourceView,
+    ArticleTask,
     AssemblyRequest,
     Author,
     DryRunResult,
@@ -21,7 +24,9 @@ from .models import (
     GenerationResult,
     Issue,
     Magazine,
+    MetadataRequest,
     PlanRequest,
+    WriteRequest,
 )
 from .prompts import build_article_prompt, format_sources
 from .schemas import MagazinePlan, PlannedArticle
@@ -49,32 +54,164 @@ class PipelineError(RuntimeError):
     """Raised when the generation pipeline cannot produce a valid issue."""
 
 
-class MapperResult(Protocol):
-    output: MagazinePlan
+@dataclass(frozen=True)
+class ArticleRoute:
+    """Map article formats to a writer/interviewer agent.
+
+    ``formats=None`` marks the fallback route used when no named format
+    matches. Exactly one fallback route is required.
+    """
+
+    agent: Agent[WriteRequest, str]
+    formats: frozenset[str] | None = None
+
+    @property
+    def normalized_formats(self) -> frozenset[str] | None:
+        if self.formats is None:
+            return None
+        return frozenset(name.strip().casefold() for name in self.formats)
 
 
-class MapperAgent(Protocol):
-    """Minimal PydanticAI Agent-compatible mapper interface."""
+def _validate_routes(routes: Sequence[ArticleRoute]) -> None:
+    if not routes:
+        raise ValueError("At least one article route is required.")
 
-    async def run(self, request: PlanRequest) -> MapperResult: ...
+    fallbacks = [route for route in routes if route.formats is None]
+    if len(fallbacks) != 1:
+        raise ValueError(
+            "Article routes must contain exactly one fallback route "
+            "(formats=None)."
+        )
+
+    seen: dict[str, ArticleRoute] = {}
+    for route in routes:
+        normalized = route.normalized_formats
+        if normalized is None:
+            continue
+        if not normalized:
+            raise ValueError("An article route needs at least one format.")
+        for name in normalized:
+            if name in seen:
+                raise ValueError(
+                    f"Format {name!r} is claimed by more than one article "
+                    "route."
+                )
+            seen[name] = route
 
 
-class WriterAgent(Protocol):
-    async def write(self, prompt: str) -> str: ...
+def select_article_agent(
+    format_name: str,
+    routes: Sequence[ArticleRoute],
+) -> Agent[WriteRequest, str]:
+    """Pick the first format-specific route, otherwise the fallback."""
+    normalized = format_name.strip().casefold()
+    fallback: ArticleRoute | None = None
+    for route in routes:
+        if route.formats is None:
+            fallback = route
+            continue
+        if normalized in (route.normalized_formats or frozenset()):
+            return route.agent
+    if fallback is None:
+        raise PipelineError(
+            f"No article route matched format {format_name!r} and no "
+            "fallback route is configured."
+        )
+    return fallback.agent
 
 
-class InterviewerAgent(Protocol):
-    async def write(self, prompt: str) -> str: ...
+@dataclass(frozen=True)
+class ArticleContext:
+    """State threaded through the per-article step chain."""
+
+    task: ArticleTask
+    research: str = ""
+    draft: str = ""
+    metadata: ArticleMetadata | None = None
 
 
-class AgentResult(Protocol):
-    output: str
+class ArticleStep(Protocol):
+    """One step in the per-article chain."""
+
+    name: str
+
+    def describe(self, context: ArticleContext) -> str: ...
+
+    async def run(self, context: ArticleContext) -> ArticleContext: ...
 
 
-class ReducerAgent(Protocol):
-    """Minimal PydanticAI Agent-compatible reducer interface."""
+@dataclass(frozen=True)
+class ResearchStep:
+    """Run a research agent before the writer."""
 
-    async def run(self, request: AssemblyRequest) -> AgentResult: ...
+    agent: Agent[ArticleTask, str]
+    name: str = "research"
+
+    def describe(self, context: ArticleContext) -> str:
+        return self.agent.name.capitalize()
+
+    async def run(self, context: ArticleContext) -> ArticleContext:
+        notes = (await self.agent.run(context.task)).output
+        return replace(context, research=notes)
+
+
+@dataclass(frozen=True)
+class WriteStep:
+    """Write the article using the route matching its format."""
+
+    routes: tuple[ArticleRoute, ...]
+    name: str = "write"
+
+    def __post_init__(self) -> None:
+        _validate_routes(self.routes)
+
+    def _select(self, context: ArticleContext) -> Agent[WriteRequest, str]:
+        return select_article_agent(context.task.format_name, self.routes)
+
+    def describe(self, context: ArticleContext) -> str:
+        return self._select(context).name.capitalize()
+
+    async def run(self, context: ArticleContext) -> ArticleContext:
+        agent = self._select(context)
+        request = WriteRequest(
+            task=context.task,
+            research=context.research,
+        )
+        draft = (await agent.run(request)).output
+        return replace(context, draft=draft)
+
+
+@dataclass(frozen=True)
+class MetadataStep:
+    """Run a metadata agent after the article has been written."""
+
+    agent: Agent[MetadataRequest, ArticleMetadata]
+    name: str = "metadata"
+
+    def describe(self, context: ArticleContext) -> str:
+        return self.agent.name.capitalize()
+
+    async def run(self, context: ArticleContext) -> ArticleContext:
+        request = MetadataRequest(
+            task=context.task,
+            draft=context.draft,
+            research=context.research,
+        )
+        metadata = (await self.agent.run(request)).output
+        return replace(context, metadata=metadata)
+
+
+@dataclass(frozen=True)
+class PipelineSteps:
+    """Python-level composition of the generation pipeline."""
+
+    mapper: Agent[PlanRequest, MagazinePlan]
+    article_steps: tuple[ArticleStep, ...]
+    reducer: Agent[AssemblyRequest, str]
+
+    def __post_init__(self) -> None:
+        if not self.article_steps:
+            raise ValueError("The article step chain cannot be empty.")
 
 
 @dataclass(frozen=True)
@@ -83,30 +220,24 @@ class _PlanEntry:
     planned: PlannedArticle
     author: Author
     article_format: Format
-    prompt: str
+    task: ArticleTask
 
 
 class MagazinePipeline:
-    """Runs the mapper and writers sequentially, then concatenates articles."""
+    """Runs the mapper, then each article's step chain, then the reducer."""
 
     def __init__(
         self,
         db: Database,
         authors: dict[str, Author],
         formats: dict[str, Format],
-        mapper: MapperAgent,
-        writer: WriterAgent,
-        interviewer: InterviewerAgent,
-        reducer: ReducerAgent,
+        steps: PipelineSteps,
         logger: logging.Logger | None = None,
     ):
         self._db = db
         self._authors = authors
         self._formats = formats
-        self._mapper = mapper
-        self._writer = writer
-        self._interviewer = interviewer
-        self._reducer = reducer
+        self._steps = steps
         self._logger = logger or logging.getLogger(__name__)
 
     # -- public API --------------------------------------------------------
@@ -154,7 +285,7 @@ class MagazinePipeline:
                     keywords=tuple(entry.planned.keywords),
                     author_name=entry.author.name,
                     format_name=entry.article_format.name,
-                    prompt=entry.prompt,
+                    prompt=entry.task.prompt,
                 )
                 for entry in entries
             ]
@@ -164,54 +295,58 @@ class MagazinePipeline:
             generated: list[GeneratedArticle] = []
             total = len(entries)
             for index, entry in enumerate(entries, start=1):
-                is_interview = (
-                    entry.article_format.name.strip().casefold()
-                    == INTERVIEW_FORMAT_NAME
-                )
-                agent = (
-                    self._interviewer if is_interview else self._writer
-                )
-                agent_label = "Interviewer" if is_interview else "Writer"
-                progress(
-                    f"{agent_label} {index}/{total}: {entry.author.name} "
-                    f"x {entry.article_format.name} - {entry.planned.topic}"
-                )
-                self._logger.info(
-                    "%s %d/%d started (author=%s, format=%s, topic=%r)",
-                    agent_label,
-                    index,
-                    total,
-                    entry.author.name,
-                    entry.article_format.name,
-                    entry.planned.topic,
-                )
-                step_started = time.perf_counter()
-                markdown = await agent.write(entry.prompt)
-                self._logger.info(
-                    "%s %d/%d finished in %s (%d characters)",
-                    agent_label,
-                    index,
-                    total,
-                    _format_duration(time.perf_counter() - step_started),
-                    len(markdown),
-                )
+                context = ArticleContext(task=entry.task)
+                for step in self._steps.article_steps:
+                    label = step.describe(context)
+                    progress(
+                        f"{label} {index}/{total}: {entry.author.name} "
+                        f"x {entry.article_format.name} - "
+                        f"{entry.planned.topic}"
+                    )
+                    self._logger.info(
+                        "%s %d/%d started (author=%s, format=%s, topic=%r)",
+                        label,
+                        index,
+                        total,
+                        entry.author.name,
+                        entry.article_format.name,
+                        entry.planned.topic,
+                    )
+                    step_started = time.perf_counter()
+                    context = await step.run(context)
+                    self._logger.info(
+                        "%s %d/%d finished in %s",
+                        label,
+                        index,
+                        total,
+                        _format_duration(
+                            time.perf_counter() - step_started
+                        ),
+                    )
+
+                if not context.draft.strip():
+                    raise PipelineError(
+                        "The article step chain produced no draft for "
+                        f"article {entry.article.position}."
+                    )
                 generated.append(
                     GeneratedArticle(
                         position=entry.article.position,
                         topic=entry.planned.topic,
                         author_name=entry.author.name,
                         format_name=entry.article_format.name,
-                        markdown=markdown,
+                        markdown=context.draft,
+                        metadata=context.metadata,
                     )
                 )
 
-            progress("Reducer: concatenating the articles...")
+            progress("Reducer: assembling the magazine...")
             self._logger.info(
-                "Reducer: concatenating %d article(s) (no LLM)",
+                "Reducer: assembling %d article(s)",
                 len(generated),
             )
             reducer_started = time.perf_counter()
-            reducer_result = await self._reducer.run(
+            reducer_result = await self._steps.reducer.run(
                 AssemblyRequest(
                     magazine_name=magazine.name,
                     magazine_prompt=request.magazine_prompt,
@@ -225,7 +360,8 @@ class MagazinePipeline:
                 raise PipelineError("The reducer returned an empty magazine.")
             self._logger.debug("Assembled magazine:\n%s", assembled)
             self._logger.info(
-                "Reducer finished in %s (%d characters)",
+                "%s finished in %s (%d characters)",
+                self._steps.reducer.name.capitalize(),
                 _format_duration(time.perf_counter() - reducer_started),
                 len(assembled),
             )
@@ -284,11 +420,11 @@ class MagazinePipeline:
             title=plan.title,
             prompts=tuple(
                 ArticlePromptPreview(
-                    position=entry.article.position,
-                    topic=entry.planned.topic,
-                    author_name=entry.author.name,
-                    format_name=entry.article_format.name,
-                    prompt=entry.prompt,
+                    position=entry.task.position,
+                    topic=entry.task.topic,
+                    author_name=entry.task.author_name,
+                    format_name=entry.task.format_name,
+                    prompt=entry.task.prompt,
                 )
                 for entry in entries
             ),
@@ -332,7 +468,7 @@ class MagazinePipeline:
         request: PlanRequest,
         articles: list[Article],
     ) -> tuple[MagazinePlan, list[_PlanEntry]]:
-        plan = (await self._mapper.run(request)).output
+        plan = (await self._steps.mapper.run(request)).output
 
         by_position: dict[int, PlannedArticle] = {}
         for planned in plan.articles:
@@ -381,13 +517,22 @@ class MagazinePipeline:
                 format_prompt=article_format.prompt,
                 magazine_prompt=request.magazine_prompt,
             )
+            task = ArticleTask(
+                position=article.position,
+                topic=planned.topic,
+                keywords=keywords,
+                author_name=author.name,
+                format_name=article_format.name,
+                prompt=prompt,
+                urls=article.input_urls,
+            )
             entries.append(
                 _PlanEntry(
                     article=article,
                     planned=planned.model_copy(update={"keywords": list(keywords)}),
                     author=author,
                     article_format=article_format,
-                    prompt=prompt,
+                    task=task,
                 )
             )
         return plan, entries

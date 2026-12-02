@@ -11,7 +11,36 @@ from types import SimpleNamespace
 from rich.console import Console
 
 from aem.agents import PydanticInterviewer, PydanticWriter
+from aem.config import Settings
 from aem.logging_setup import close_logging, configure_logging
+from aem.models import ArticleTask, WriteRequest
+
+
+def _settings() -> Settings:
+    return Settings(
+        data_dir=Path("data"),
+        library_dir=Path("library"),
+        authors_dir=Path("authors"),
+        formats_dir=Path("formats"),
+        db_path=Path("aem.db"),
+        base_url="http://localhost:1234/v1",
+        api_key="lm-studio",
+        interviewer_model="interviewer",
+        writer_model="writer",
+    )
+
+
+def _write_request(prompt: str) -> WriteRequest:
+    return WriteRequest(
+        task=ArticleTask(
+            position=1,
+            topic="Topic",
+            keywords=("alpha",),
+            author_name="it-teacher",
+            format_name="terminology",
+            prompt=prompt,
+        )
+    )
 
 
 class _FakeAgent:
@@ -70,11 +99,11 @@ class LoggingTests(unittest.TestCase):
     def test_writer_prompt_is_logged_at_info(self) -> None:
         stream = io.StringIO()
         console = Console(file=stream, force_terminal=False, width=120)
-        writer = object.__new__(PydanticWriter)
+        writer = PydanticWriter(_settings())
         writer._agent = _FakeAgent()
         logger = configure_logging(None, console, level=logging.INFO)
         try:
-            asyncio.run(writer.write("WRITER PROMPT"))
+            asyncio.run(writer.run(_write_request("WRITER PROMPT")))
         finally:
             close_logging(logger)
 
@@ -85,11 +114,11 @@ class LoggingTests(unittest.TestCase):
     def test_interviewer_prompt_is_logged_at_info(self) -> None:
         stream = io.StringIO()
         console = Console(file=stream, force_terminal=False, width=120)
-        interviewer = object.__new__(PydanticInterviewer)
+        interviewer = PydanticInterviewer(_settings())
         interviewer._agent = _FakeAgent()
         logger = configure_logging(None, console, level=logging.INFO)
         try:
-            asyncio.run(interviewer.write("INTERVIEWER PROMPT"))
+            asyncio.run(interviewer.run(_write_request("INTERVIEWER PROMPT")))
         finally:
             close_logging(logger)
 

@@ -129,12 +129,52 @@ class PlanRequest:
 
 
 @dataclass(frozen=True)
+class ArticleTask:
+    """One planned article, passed through the per-article step chain."""
+
+    position: int
+    topic: str
+    keywords: tuple[str, ...]
+    author_name: str
+    format_name: str
+    prompt: str
+    urls: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class WriteRequest:
+    """Input for the writer/interviewer agents."""
+
+    task: ArticleTask
+    research: str = ""
+
+
+@dataclass(frozen=True)
+class ArticleMetadata:
+    """Per-article metadata produced after writing.
+
+    Intentionally empty for now: the metadata agent is a pass-through
+    placeholder so the step can be wired before its output format is decided.
+    """
+
+
+@dataclass(frozen=True)
+class MetadataRequest:
+    """Input for the metadata agent, after an article has been written."""
+
+    task: ArticleTask
+    draft: str
+    research: str = ""
+
+
+@dataclass(frozen=True)
 class GeneratedArticle:
     position: int
     topic: str
     author_name: str
     format_name: str
     markdown: str
+    metadata: ArticleMetadata | None = None
 
 
 @dataclass(frozen=True)

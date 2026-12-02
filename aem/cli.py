@@ -18,6 +18,7 @@ from rich.text import Text
 from . import __version__
 from .agents import (
     MapperNotAgent,
+    MetadataAgent,
     NotAgent,
     PydanticInterviewer,
     PydanticWriter,
@@ -34,7 +35,14 @@ from .models import (
     MAGAZINE_PROMPT_FILENAME,
     Magazine,
 )
-from .pipeline import MagazinePipeline
+from .pipeline import (
+    INTERVIEW_FORMAT_NAME,
+    ArticleRoute,
+    MagazinePipeline,
+    MetadataStep,
+    PipelineSteps,
+    WriteStep,
+)
 from .self_check import (
     CheckStatus,
     check_lm_studio,
@@ -676,18 +684,29 @@ def cmd_generate_issue(args: argparse.Namespace, console: Console) -> int:
             if not _preflight_lm_studio(settings, console, logger):
                 return 1
 
-        mapper = MapperNotAgent()
         writer = PydanticWriter(settings)
         interviewer = PydanticInterviewer(settings)
-        reducer = NotAgent(concatenate_articles)
+        steps = PipelineSteps(
+            mapper=MapperNotAgent(),
+            article_steps=(
+                WriteStep(
+                    routes=(
+                        ArticleRoute(
+                            interviewer,
+                            frozenset({INTERVIEW_FORMAT_NAME}),
+                        ),
+                        ArticleRoute(writer),
+                    )
+                ),
+                MetadataStep(MetadataAgent()),
+            ),
+            reducer=NotAgent(concatenate_articles, name="reducer"),
+        )
         pipeline = MagazinePipeline(
             db,
             authors,
             formats,
-            mapper,
-            writer,
-            interviewer,
-            reducer,
+            steps,
             logger=logger,
         )
 

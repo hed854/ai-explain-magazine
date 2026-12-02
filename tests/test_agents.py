@@ -7,17 +7,21 @@ from pathlib import Path
 from aem.agents import (
     MapperError,
     MapperNotAgent,
+    MetadataAgent,
     NotAgent,
     _model_settings,
     concatenate_articles,
 )
 from aem.config import Settings
 from aem.models import (
+    ArticleMetadata,
     ArticleSourceView,
+    ArticleTask,
     AssemblyRequest,
     Author,
     Format,
     GeneratedArticle,
+    MetadataRequest,
     PlanRequest,
 )
 
@@ -105,6 +109,27 @@ class NotAgentTests(unittest.IsolatedAsyncioTestCase):
         )
         result = await NotAgent(concatenate_articles).run(request)
         self.assertEqual(result.output, "# Test Magazine - Issue #1\n")
+
+
+class MetadataAgentTests(unittest.IsolatedAsyncioTestCase):
+    async def test_metadata_agent_is_a_pass_through_placeholder(self) -> None:
+        request = MetadataRequest(
+            task=ArticleTask(
+                position=1,
+                topic="Topic",
+                keywords=("alpha",),
+                author_name="it-teacher",
+                format_name="terminology",
+                prompt="Write an article.",
+            ),
+            draft="## Topic\n\nBody.",
+            research="Some notes.",
+        )
+
+        result = await MetadataAgent().run(request)
+
+        self.assertEqual(result.output, ArticleMetadata())
+        self.assertEqual(MetadataAgent().name, "metadata")
 
 
 class MapperNotAgentTests(unittest.IsolatedAsyncioTestCase):

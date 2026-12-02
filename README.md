@@ -8,18 +8,27 @@ small PydanticAI pipeline running against an OpenAI-compatible local server
    from the supplied sources, draws author voices **with replacement**, and
    draws article formats **without replacement**. If an issue has more articles
    than available formats, generation fails with a clear error.
-2. **Interviewer Agent** (IBM Granite) writes the article when the mapper chose
-   the `interview` format.
-3. **Writer Agent** (Gemma 12B QAT) writes articles for the other formats. It
-   runs **sequentially**, never in parallel with the interviewer.
-4. **Reducer** is a deterministic `NotAgent`: it implements the same minimal
-   `await agent.run(input).output` interface as a PydanticAI agent, writes an
-   H1 with the magazine name and issue number, then concatenates the article
-   Markdown. No LLM is involved.
+2. Each article then runs an ordered **step chain**. The default chain is
+   `WriteStep -> MetadataStep`:
+   - `WriteStep` routes the `interview` format to the **Interviewer Agent**
+     (IBM Granite) and every other format to the **Writer Agent**
+     (Gemma 12B QAT).
+   - `MetadataStep` runs `MetadataAgent`, a pass-through placeholder that
+     currently produces no metadata.
+   - An optional `ResearchStep` is already available and can be inserted before
+     `WriteStep`; its notes are passed to the writer.
+3. **Reducer** is a deterministic `NotAgent`: it writes an H1 with the magazine
+   name and issue number, then concatenates the article Markdown. No LLM is
+   involved.
+
+All agents implement the same minimal contract:
+`await agent.run(request) -> AgentResult[output]`. This applies to
+deterministic `NotAgent` instances and PydanticAI-backed agents alike.
 
 The pipeline is deliberately linear:
-`mapper -> (interviewer or writer) 1 -> ... -> N -> reducer`. This keeps the
-memory footprint suitable for an 8 GB VRAM machine.
+`mapper -> article 1 steps -> ... -> article N steps -> reducer`. Writers are
+never run in parallel. This keeps the memory footprint suitable for an 8 GB
+VRAM machine.
 
 ## Requirements
 
@@ -102,7 +111,7 @@ data/library/<magazine-slug>/<issue-number>/
 | `python -m aem list formats` | Show the article format prompt catalog. |
 | `python -m aem delete issue` | Delete an issue's database rows and working directory, after a warning. |
 | `python -m aem delete magazine` | Delete a magazine, all its issues from the database and the whole directory, after a big warning. |
-| `python -m aem generate issue` | Run the mapper, then the interviewer or writer for each article sequentially, then concatenate. |
+| `python -m aem generate issue` | Run the mapper, each article's step chain sequentially, then the reducer. |
 | `python -m aem generate issue --dry-run` | Run only the mapper and print the consolidated article prompts. Writes no file and changes nothing in the database. |
 | `python -m aem self-check` | Read `.env`, query the LM Studio `/models` endpoint, verify the configured models, prompt catalogs and database. Exits non-zero on errors. |
 
@@ -194,6 +203,38 @@ input keywords as keywords; URL hosts are used when only URLs were supplied).
 prompts come from their respective files. The URLs are forwarded as references;
 this prototype does not scrape the pages itself.
 
+## Pipeline composition
+
+The pipeline is composed in Python in `aem/cli.py`; there is no external
+configuration format. `PipelineSteps` holds the mapper, the ordered per-article
+steps and the reducer:
+
+```python
+PipelineSteps(
+    mapper=MapperNotAgent(),
+    article_steps=(
+        WriteStep(
+            routes=(
+                ArticleRoute(interviewer, frozenset({"interview"})),
+                ArticleRoute(writer),
+            )
+        ),
+        MetadataStep(MetadataAgent()),
+    ),
+    reducer=NotAgent(concatenate_articles, name="reducer"),
+)
+```
+
+Each per-article step receives and returns an `ArticleContext`, so steps can be
+inserted, removed or reordered without changing the pipeline engine. The
+writer receives a `WriteRequest` containing the planned `ArticleTask` and any
+research notes produced by an earlier `ResearchStep`.
+
+`MetadataAgent` currently returns an empty `ArticleMetadata`. Replace its
+`run` implementation when the metadata format is decided; the step and the
+`GeneratedArticle.metadata` plumbing are already in place. Metadata is passed
+to the reducer in memory and is not persisted in SQLite yet.
+
 ## Default author and format stubs
 
 The repository ships these stubs:
@@ -218,7 +259,8 @@ python -m unittest discover -s tests -v
 
 They cover migrations, storage, prompt consolidation, issue/article
 transactions, cascade deletion, random mapper draws, format exhaustion,
-interviewer routing, dry-run behavior, linear writer ordering, reducer
+interviewer routing, per-article step ordering, research-to-writer handoff,
+metadata pass-through, dry-run behavior, linear ordering, reducer
 concatenation, log-level filtering, status transitions and failure handling.
 
 ## Docker

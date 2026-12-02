@@ -7,15 +7,28 @@ import unittest
 from pathlib import Path
 from types import SimpleNamespace
 
+from aem.agents import MetadataAgent
 from aem.db import Database
 from aem.models import (
+    ArticleMetadata,
     ArticleSource,
+    ArticleTask,
     AssemblyRequest,
     Author,
     Format,
+    MetadataRequest,
     PlanRequest,
+    WriteRequest,
 )
-from aem.pipeline import MagazinePipeline, PipelineError
+from aem.pipeline import (
+    ArticleRoute,
+    MagazinePipeline,
+    MetadataStep,
+    PipelineError,
+    PipelineSteps,
+    ResearchStep,
+    WriteStep,
+)
 from aem.schemas import MagazinePlan, PlannedArticle
 
 
@@ -36,6 +49,8 @@ def default_plan(request: PlanRequest) -> MagazinePlan:
 
 
 class RecordingMapper:
+    name = "mapper"
+
     def __init__(self, plan_factory=default_plan, order=None):
         self.plan_factory = plan_factory
         self.order = order if order is not None else []
@@ -48,32 +63,72 @@ class RecordingMapper:
 
 
 class RecordingWriter:
+    name = "writer"
+
     def __init__(self, order=None, error: Exception | None = None):
         self.order = order if order is not None else []
         self.prompts: list[str] = []
+        self.requests: list[WriteRequest] = []
         self.error = error
 
-    async def write(self, prompt: str) -> str:
+    async def run(self, request: WriteRequest) -> SimpleNamespace:
         self.order.append("writer")
-        self.prompts.append(prompt)
+        self.requests.append(request)
+        self.prompts.append(request.task.prompt)
         if self.error is not None:
             raise self.error
-        return f"## Article {len(self.prompts)}\n\nBody {len(self.prompts)}."
-
-
-class RecordingInterviewer(RecordingWriter):
-    async def write(self, prompt: str) -> str:
-        self.order.append("interviewer")
-        self.prompts.append(prompt)
-        if self.error is not None:
-            raise self.error
-        return (
-            f"## Interview {len(self.prompts)}\n\n"
-            f"**Q:** Question?\n\n**A:** Answer {len(self.prompts)}."
+        return SimpleNamespace(
+            output=f"## Article {len(self.prompts)}\n\nBody {len(self.prompts)}."
         )
 
 
+class RecordingInterviewer(RecordingWriter):
+    name = "interviewer"
+
+    async def run(self, request: WriteRequest) -> SimpleNamespace:
+        self.order.append("interviewer")
+        self.requests.append(request)
+        self.prompts.append(request.task.prompt)
+        if self.error is not None:
+            raise self.error
+        return SimpleNamespace(
+            output=(
+                f"## Interview {len(self.prompts)}\n\n"
+                f"**Q:** Question?\n\n**A:** Answer {len(self.prompts)}."
+            )
+        )
+
+
+class RecordingResearch:
+    name = "research"
+
+    def __init__(self, order=None, notes: str = "Research notes."):
+        self.order = order if order is not None else []
+        self.notes = notes
+        self.requests: list[ArticleTask] = []
+
+    async def run(self, request: ArticleTask) -> SimpleNamespace:
+        self.order.append("research")
+        self.requests.append(request)
+        return SimpleNamespace(output=self.notes)
+
+
+class RecordingMetadata:
+    name = "metadata"
+
+    def __init__(self, order=None):
+        self.order = order if order is not None else []
+        self.requests: list[MetadataRequest] = []
+
+    async def run(self, request: MetadataRequest) -> SimpleNamespace:
+        self.order.append("metadata")
+        self.requests.append(request)
+        return SimpleNamespace(output=ArticleMetadata())
+
+
 class RecordingReducer:
+    name = "reducer"
+
     def __init__(self, order=None):
         self.order = order if order is not None else []
         self.requests: list[AssemblyRequest] = []
@@ -134,16 +189,38 @@ class PipelineTests(unittest.IsolatedAsyncioTestCase):
         self._temporary.cleanup()
 
     def pipeline(
-        self, mapper, writer, reducer, interviewer=None
+        self,
+        mapper,
+        writer,
+        reducer,
+        interviewer=None,
+        metadata=None,
+        research=None,
     ) -> MagazinePipeline:
+        article_steps = []
+        if research is not None:
+            article_steps.append(ResearchStep(research))
+        article_steps.append(
+            WriteStep(
+                routes=(
+                    ArticleRoute(
+                        interviewer or RecordingInterviewer(),
+                        frozenset({"interview"}),
+                    ),
+                    ArticleRoute(writer),
+                )
+            )
+        )
+        article_steps.append(MetadataStep(metadata or MetadataAgent()))
         return MagazinePipeline(
             self.db,
             self.authors,
             self.formats,
-            mapper,
-            writer,
-            interviewer or RecordingInterviewer(),
-            reducer,
+            PipelineSteps(
+                mapper=mapper,
+                article_steps=tuple(article_steps),
+                reducer=reducer,
+            ),
             logger=self.logger,
         )
 
@@ -151,13 +228,24 @@ class PipelineTests(unittest.IsolatedAsyncioTestCase):
         order: list[str] = []
         mapper = RecordingMapper(order=order)
         writer = RecordingWriter(order=order)
+        metadata = RecordingMetadata(order=order)
         reducer = RecordingReducer(order=order)
 
-        result = await self.pipeline(mapper, writer, reducer).generate(
-            self.magazine, self.issue
-        )
+        result = await self.pipeline(
+            mapper, writer, reducer, metadata=metadata
+        ).generate(self.magazine, self.issue)
 
-        self.assertEqual(order, ["mapper", "writer", "writer", "reducer"])
+        self.assertEqual(
+            order,
+            [
+                "mapper",
+                "writer",
+                "metadata",
+                "writer",
+                "metadata",
+                "reducer",
+            ],
+        )
         self.assertEqual(result.title, "Test issue")
         self.assertTrue(result.markdown_path.exists())
         self.assertTrue(
@@ -189,6 +277,9 @@ class PipelineTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("very technical.", writer.prompts[0])
         self.assertIn("transformers, attention", writer.prompts[0])
         self.assertIn("https://example.com/rag", writer.prompts[1])
+        self.assertEqual(len(metadata.requests), 2)
+        self.assertEqual(metadata.requests[0].task.position, 1)
+        self.assertIn("## Article 1", metadata.requests[0].draft)
         self.assertEqual(len(reducer.requests), 1)
         self.assertEqual(
             [article.position for article in reducer.requests[0].articles],
@@ -207,10 +298,22 @@ class PipelineTests(unittest.IsolatedAsyncioTestCase):
             self.db,
             self.authors,
             self.formats,
-            RecordingMapper(),
-            RecordingWriter(),
-            RecordingInterviewer(),
-            RecordingReducer(),
+            PipelineSteps(
+                mapper=RecordingMapper(),
+                article_steps=(
+                    WriteStep(
+                        routes=(
+                            ArticleRoute(
+                                RecordingInterviewer(),
+                                frozenset({"interview"}),
+                            ),
+                            ArticleRoute(RecordingWriter()),
+                        )
+                    ),
+                    MetadataStep(MetadataAgent()),
+                ),
+                reducer=RecordingReducer(),
+            ),
             logger=logger,
         )
         await pipeline.generate(self.magazine, self.issue)
@@ -219,6 +322,7 @@ class PipelineTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("Mapper finished in", output)
         self.assertIn("Writer 1/2 finished in", output)
         self.assertIn("Writer 2/2 finished in", output)
+        self.assertIn("Metadata 1/2 finished in", output)
         self.assertIn("Reducer finished in", output)
         self.assertIn("Generation finished in", output)
 
@@ -247,21 +351,76 @@ class PipelineTests(unittest.IsolatedAsyncioTestCase):
         order: list[str] = []
         interviewer = RecordingInterviewer(order=order)
         writer = RecordingWriter(order=order)
+        metadata = RecordingMetadata(order=order)
         result = await self.pipeline(
             RecordingMapper(plan_factory=mixed_plan, order=order),
             writer,
             RecordingReducer(order=order),
             interviewer=interviewer,
+            metadata=metadata,
         ).generate(self.magazine, self.issue)
 
         self.assertEqual(
-            order, ["mapper", "interviewer", "writer", "reducer"]
+            order,
+            [
+                "mapper",
+                "interviewer",
+                "metadata",
+                "writer",
+                "metadata",
+                "reducer",
+            ],
         )
         self.assertEqual(len(interviewer.prompts), 1)
         self.assertEqual(len(writer.prompts), 1)
         self.assertIn("Interview topic", interviewer.prompts[0])
         self.assertIn("Written topic", writer.prompts[0])
         self.assertIn("**Q:**", result.markdown)
+
+    async def test_research_step_runs_before_writer_and_feeds_it(self) -> None:
+        order: list[str] = []
+        research = RecordingResearch(order=order, notes="Curated notes.")
+        writer = RecordingWriter(order=order)
+        metadata = RecordingMetadata(order=order)
+
+        await self.pipeline(
+            RecordingMapper(order=order),
+            writer,
+            RecordingReducer(order=order),
+            metadata=metadata,
+            research=research,
+        ).generate(self.magazine, self.issue)
+
+        self.assertEqual(
+            order,
+            [
+                "mapper",
+                "research",
+                "writer",
+                "metadata",
+                "research",
+                "writer",
+                "metadata",
+                "reducer",
+            ],
+        )
+        self.assertEqual(research.requests[0].position, 1)
+        self.assertEqual(
+            research.requests[1].urls, ("https://example.com/rag",)
+        )
+        self.assertEqual(writer.requests[0].research, "Curated notes.")
+        self.assertIn("Curated notes.", writer.requests[1].research)
+
+    async def test_metadata_output_is_carried_to_the_reducer(self) -> None:
+        reducer = RecordingReducer()
+
+        await self.pipeline(
+            RecordingMapper(), RecordingWriter(), reducer
+        ).generate(self.magazine, self.issue)
+
+        self.assertEqual(
+            reducer.requests[0].articles[1].metadata, ArticleMetadata()
+        )
 
     async def test_writers_run_in_article_order_even_if_mapper_reorders(
         self,

@@ -1,8 +1,11 @@
-"""Agents for the mapper, interviewer, writer and reducer stages.
+"""Agents for the mapper, writer, metadata and reducer stages.
 
-The mapper and reducer are deterministic ``NotAgent`` instances. The
-interviewer and writer are PydanticAI agents. ``NotAgent`` exposes the same
-minimal ``await agent.run(input).output`` interface as a PydanticAI agent.
+All pipeline steps share one minimal contract::
+
+    await agent.run(request) -> AgentResult[Output]
+
+Deterministic steps use :class:`NotAgent`; LLM-backed steps use
+:class:`PydanticAgent` or one of its thin subclasses.
 """
 
 from __future__ import annotations
@@ -10,16 +13,22 @@ from __future__ import annotations
 import logging
 import random
 from dataclasses import dataclass
-from typing import Callable, Generic, TypeVar
+from typing import Any, Callable, Generic, Protocol, TypeVar
 from urllib.parse import urlsplit
 
-from pydantic_ai import Agent
+from pydantic_ai import Agent as PydanticAIAgent
 from pydantic_ai.models.openai import OpenAIChatModel
 from pydantic_ai.providers.openai import OpenAIProvider
 from pydantic_ai.settings import ModelSettings
 
 from .config import Settings
-from .models import AssemblyRequest, PlanRequest
+from .models import (
+    ArticleMetadata,
+    AssemblyRequest,
+    MetadataRequest,
+    PlanRequest,
+    WriteRequest,
+)
 from .prompts import INTERVIEWER_INSTRUCTIONS, WRITER_INSTRUCTIONS
 from .schemas import MagazinePlan, PlannedArticle
 
@@ -27,6 +36,37 @@ logger = logging.getLogger(__name__)
 
 InputT = TypeVar("InputT")
 OutputT = TypeVar("OutputT")
+
+
+@dataclass(frozen=True)
+class AgentResult(Generic[OutputT]):
+    """Minimal stand-in for PydanticAI's ``AgentRunResult``."""
+
+    output: OutputT
+
+
+class Agent(Protocol[InputT, OutputT]):
+    """Common interface implemented by every pipeline agent."""
+
+    name: str
+
+    async def run(self, request: InputT) -> AgentResult[OutputT]: ...
+
+
+class NotAgent(Generic[InputT, OutputT]):
+    """Deterministic agent backed by a pure, synchronous function."""
+
+    def __init__(
+        self,
+        function: Callable[[InputT], OutputT],
+        *,
+        name: str | None = None,
+    ):
+        self._function = function
+        self.name = name or getattr(function, "__name__", "not-agent")
+
+    async def run(self, request: InputT) -> AgentResult[OutputT]:
+        return AgentResult(output=self._function(request))
 
 
 def _build_model(settings: Settings, model_name: str) -> OpenAIChatModel:
@@ -65,21 +105,60 @@ def _clean_markdown(text: str) -> str:
     return cleaned
 
 
-@dataclass(frozen=True)
-class NotAgentResult(Generic[OutputT]):
-    """Minimal stand-in for PydanticAI's ``AgentRunResult``."""
-
-    output: OutputT
+def _identity(value: OutputT) -> OutputT:
+    return value
 
 
-class NotAgent(Generic[InputT, OutputT]):
-    """Mimic ``Agent.run(...).output`` with a pure, synchronous function."""
+def _write_prompt(request: WriteRequest) -> str:
+    """Build the writer prompt, appending research notes when available."""
+    research = request.research.strip()
+    if not research:
+        return request.task.prompt
+    return f"{request.task.prompt.rstrip()}\n\nResearch notes:\n{research}\n"
 
-    def __init__(self, function: Callable[[InputT], OutputT]):
-        self._function = function
 
-    async def run(self, input: InputT) -> NotAgentResult[OutputT]:
-        return NotAgentResult(output=self._function(input))
+class PydanticAgent(Generic[InputT, OutputT]):
+    """Adapt a PydanticAI agent to the shared pipeline contract."""
+
+    def __init__(
+        self,
+        *,
+        settings: Settings,
+        name: str,
+        model_name: str,
+        instructions: str,
+        to_prompt: Callable[[InputT], str],
+        output_type: Any = str,
+        postprocess: Callable[[OutputT], OutputT] = _identity,
+        empty_error: str | None = None,
+    ):
+        self.name = name
+        self._display_name = name.capitalize()
+        self._to_prompt = to_prompt
+        self._postprocess = postprocess
+        self._empty_error = empty_error
+        self._agent: PydanticAIAgent[None, OutputT] = PydanticAIAgent(
+            model=_build_model(settings, model_name),
+            output_type=output_type,
+            instructions=instructions,
+            retries=2,
+            model_settings=_model_settings(settings),
+            name=name,
+        )
+
+    async def run(self, request: InputT) -> AgentResult[OutputT]:
+        prompt = self._to_prompt(request)
+        logger.info("%s prompt:\n%s", self._display_name, prompt)
+        result = await self._agent.run(prompt)
+        logger.debug("%s output:\n%s", self._display_name, result.output)
+        output = self._postprocess(result.output)
+        if (
+            self._empty_error
+            and isinstance(output, str)
+            and not output.strip()
+        ):
+            raise RuntimeError(self._empty_error)
+        return AgentResult(output=output)
 
 
 class MapperError(RuntimeError):
@@ -96,7 +175,7 @@ class MapperNotAgent(NotAgent[PlanRequest, MagazinePlan]):
 
     def __init__(self, rng: random.Random | None = None):
         self._rng = rng or random.Random()
-        super().__init__(self._plan)
+        super().__init__(self._plan, name="mapper")
 
     def _plan(self, request: PlanRequest) -> MagazinePlan:
         if not request.authors:
@@ -142,52 +221,49 @@ class MapperNotAgent(NotAgent[PlanRequest, MagazinePlan]):
         )
 
 
-class PydanticWriter:
+class PydanticWriter(PydanticAgent[WriteRequest, str]):
     """Writer agent: turns one consolidated article prompt into Markdown."""
 
     def __init__(self, settings: Settings):
-        self._agent: Agent[None, str] = Agent(
-            model=_build_model(settings, settings.writer_model),
-            output_type=str,
-            instructions=WRITER_INSTRUCTIONS,
-            retries=2,
-            model_settings=_model_settings(settings),
+        super().__init__(
+            settings=settings,
             name="writer",
+            model_name=settings.writer_model,
+            instructions=WRITER_INSTRUCTIONS,
+            to_prompt=_write_prompt,
+            postprocess=_clean_markdown,
+            empty_error="The writer agent returned an empty article.",
         )
 
-    async def write(self, prompt: str) -> str:
-        logger.info("Writer prompt:\n%s", prompt)
-        result = await self._agent.run(prompt)
-        logger.debug("Writer output:\n%s", result.output)
-        article = _clean_markdown(result.output)
-        if not article:
-            raise RuntimeError("The writer agent returned an empty article.")
-        return article
 
-
-class PydanticInterviewer:
+class PydanticInterviewer(PydanticAgent[WriteRequest, str]):
     """Interviewer agent: writes articles using the interview format."""
 
     def __init__(self, settings: Settings):
-        self._agent: Agent[None, str] = Agent(
-            model=_build_model(settings, settings.interviewer_model),
-            output_type=str,
-            instructions=INTERVIEWER_INSTRUCTIONS,
-            retries=2,
-            model_settings=_model_settings(settings),
+        super().__init__(
+            settings=settings,
             name="interviewer",
+            model_name=settings.interviewer_model,
+            instructions=INTERVIEWER_INSTRUCTIONS,
+            to_prompt=_write_prompt,
+            postprocess=_clean_markdown,
+            empty_error="The interviewer agent returned an empty article.",
         )
 
-    async def write(self, prompt: str) -> str:
-        logger.info("Interviewer prompt:\n%s", prompt)
-        result = await self._agent.run(prompt)
-        logger.debug("Interviewer output:\n%s", result.output)
-        article = _clean_markdown(result.output)
-        if not article:
-            raise RuntimeError(
-                "The interviewer agent returned an empty article."
-            )
-        return article
+
+class MetadataAgent:
+    """Placeholder metadata agent: currently produces no metadata.
+
+    It implements the shared agent contract so the metadata step can already
+    be part of the pipeline. Replace ``run`` with a real implementation later.
+    """
+
+    name = "metadata"
+
+    async def run(
+        self, request: MetadataRequest
+    ) -> AgentResult[ArticleMetadata]:
+        return AgentResult(output=ArticleMetadata())
 
 
 def concatenate_articles(request: AssemblyRequest) -> str:
