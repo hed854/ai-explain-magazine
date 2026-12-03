@@ -418,9 +418,13 @@ class PipelineTests(unittest.IsolatedAsyncioTestCase):
             RecordingMapper(), RecordingWriter(), reducer
         ).generate(self.magazine, self.issue)
 
-        self.assertEqual(
-            reducer.requests[0].articles[1].metadata, ArticleMetadata()
-        )
+        metadata = reducer.requests[0].articles[1].metadata
+        self.assertIsNotNone(metadata)
+        self.assertEqual(metadata.title, "Article 2")
+        self.assertEqual(metadata.lead, "Body 2.")
+        self.assertTrue(metadata.author_display_name)
+        self.assertIn(metadata.author_display_name, metadata.author_blurb)
+        self.assertNotIn("An unused", metadata.subtitle)
 
     async def test_writers_run_in_article_order_even_if_mapper_reorders(
         self,

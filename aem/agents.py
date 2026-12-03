@@ -17,20 +17,42 @@ from typing import Any, Callable, Generic, Protocol, TypeVar
 from urllib.parse import urlsplit
 
 from pydantic_ai import Agent as PydanticAIAgent
+from pydantic_ai import NativeOutput, RunContext
 from pydantic_ai.models.openai import OpenAIChatModel
 from pydantic_ai.providers.openai import OpenAIProvider
 from pydantic_ai.settings import ModelSettings
 
 from .config import Settings
+from .db import Database, utc_now
+from .metadata import (
+    AuthorContext,
+    SubtitleContext,
+    extract_lead,
+    extract_title,
+    fallback_blurb,
+    fallback_display_name,
+    fallback_subtitle,
+    prompt_hash,
+    validate_author_profile,
+    validate_subtitle,
+)
 from .models import (
     ArticleMetadata,
+    ArticleTask,
     AssemblyRequest,
+    AuthorProfile,
+    GeneratedArticle,
     MetadataRequest,
     PlanRequest,
     WriteRequest,
 )
-from .prompts import INTERVIEWER_INSTRUCTIONS, WRITER_INSTRUCTIONS
-from .schemas import MagazinePlan, PlannedArticle
+from .prompts import (
+    INTERVIEWER_INSTRUCTIONS,
+    PROFILE_INSTRUCTIONS,
+    SUBTITLE_INSTRUCTIONS,
+    WRITER_INSTRUCTIONS,
+)
+from .schemas import ArticleMetadataOut, AuthorProfileOut, MagazinePlan, PlannedArticle
 
 logger = logging.getLogger(__name__)
 
@@ -251,19 +273,266 @@ class PydanticInterviewer(PydanticAgent[WriteRequest, str]):
         )
 
 
-class MetadataAgent:
-    """Placeholder metadata agent: currently produces no metadata.
+_PROFILE_PROMPT_TEMPLATE = """\
+Columnist persona (internal key, not a byline): {author_key}
+Persona description:
+{author_prompt}
 
-    It implements the shared agent contract so the metadata step can already
-    be part of the pipeline. Replace ``run`` with a real implementation later.
+Invent the byline name and write the bio.
+"""
+
+_SUBTITLE_PROMPT_TEMPLATE = """\
+Article title: {title}
+Article topic: {topic}
+
+Write the subtitle for this article.
+"""
+
+
+class MetadataAgent:
+    """Generates per-article metadata after the article has been written.
+
+    - ``title`` and ``lead`` are extracted deterministically from the
+      finished draft. The lead is a copy of the opening paragraph; the
+      article keeps it.
+    - The author byline (a fake, stable display name plus a short bio) is
+      generated once per author voice. Profiles are cached in memory and,
+      when a database is provided, persisted so the name stays stable
+      across issues.
+    - The subtitle is generated per article, validated, stored, and
+      deliberately never rendered yet (future table of contents).
+
+    When ``settings`` is given, the byline and subtitle come from the
+    metadata model (``AEM_METADATA_MODEL``, Granite by default) using
+    LM Studio's native JSON-schema structured output with PydanticAI
+    output validators instead of function tools. Without settings,
+    deterministic fallbacks are used,
+    which keeps the agent usable in tests and offline.
     """
 
     name = "metadata"
 
+    def __init__(
+        self,
+        settings: Settings | None = None,
+        db: Database | None = None,
+    ):
+        self._db = db
+        self._model_name = (
+            settings.metadata_model if settings is not None else "fallback"
+        )
+        self._profiles: dict[str, AuthorProfile] = {}
+        self._taken_names: set[str] = set()
+        self._taken_subtitles: list[str] = []
+        if db is not None:
+            for profile in db.list_author_profiles():
+                self._profiles[profile.author_key] = profile
+                self._taken_names.add(profile.display_name.casefold())
+        self._profile_agent = None
+        self._subtitle_agent = None
+        if settings is None:
+            return
+        model = _build_model(settings, settings.metadata_model)
+        model_settings = _model_settings(settings)
+        self._profile_agent = PydanticAIAgent(
+            model=model,
+            output_type=NativeOutput(AuthorProfileOut),
+            deps_type=AuthorContext,
+            instructions=PROFILE_INSTRUCTIONS,
+            retries=2,
+            model_settings=model_settings,
+            name="metadata-profile",
+        )
+
+        @self._profile_agent.output_validator
+        async def _check_profile(
+            ctx: RunContext[AuthorContext], data: AuthorProfileOut
+        ) -> AuthorProfileOut:
+            return validate_author_profile(ctx.deps, data)
+
+        self._subtitle_agent = PydanticAIAgent(
+            model=model,
+            output_type=NativeOutput(ArticleMetadataOut),
+            deps_type=SubtitleContext,
+            instructions=SUBTITLE_INSTRUCTIONS,
+            retries=2,
+            model_settings=model_settings,
+            name="metadata-subtitle",
+        )
+
+        @self._subtitle_agent.output_validator
+        async def _check_subtitle(
+            ctx: RunContext[SubtitleContext], data: ArticleMetadataOut
+        ) -> ArticleMetadataOut:
+            return validate_subtitle(ctx.deps, data)
+
     async def run(
         self, request: MetadataRequest
     ) -> AgentResult[ArticleMetadata]:
-        return AgentResult(output=ArticleMetadata())
+        draft = request.draft
+        title = extract_title(draft)
+        lead = extract_lead(draft)
+        profile = await self._author_profile(request.task)
+        subtitle = await self._subtitle(request.task, title)
+        return AgentResult(
+            output=ArticleMetadata(
+                title=title,
+                subtitle=subtitle,
+                lead=lead,
+                author_display_name=profile.display_name,
+                author_blurb=profile.blurb,
+            )
+        )
+
+    # -- internals ---------------------------------------------------------
+
+    async def _author_profile(self, task: ArticleTask) -> AuthorProfile:
+        """Return the stable byline for this author voice, creating it once."""
+        author_key = task.author_name
+        cached = self._profiles.get(author_key)
+        if cached is not None:
+            return cached
+
+        stored = (
+            self._db.get_author_profile(author_key) if self._db else None
+        )
+        if stored is not None:
+            if stored.prompt_hash != prompt_hash(task.author_prompt):
+                logger.warning(
+                    "Author prompt for %r changed since its byline was "
+                    "generated; keeping the stored profile for stability.",
+                    author_key,
+                )
+            self._profiles[author_key] = stored
+            self._taken_names.add(stored.display_name.casefold())
+            return stored
+
+        display_name = ""
+        blurb = ""
+        if self._profile_agent is not None:
+            prompt = _PROFILE_PROMPT_TEMPLATE.format(
+                author_key=author_key,
+                author_prompt=task.author_prompt.strip()
+                or "No persona description available.",
+            )
+            try:
+                logger.info("Metadata profile prompt:\n%s", prompt)
+                result = await self._profile_agent.run(
+                    prompt,
+                    deps=AuthorContext(
+                        author_key=author_key,
+                        author_prompt=task.author_prompt,
+                        taken_names=tuple(sorted(self._taken_names)),
+                    ),
+                )
+                display_name = result.output.display_name.strip()
+                blurb = result.output.blurb.strip()
+            except Exception as exc:  # enrichment must not fail an issue
+                logger.warning(
+                    "Metadata agent could not generate a byline for %r "
+                    "(%s); using the deterministic fallback.",
+                    author_key,
+                    exc,
+                )
+        if (
+            not display_name
+            or display_name.casefold() in self._taken_names
+        ):
+            display_name = fallback_display_name(
+                author_key, frozenset(self._taken_names)
+            )
+            blurb = ""
+        if not blurb:
+            blurb = fallback_blurb(
+                author_key, task.author_prompt, display_name
+            )
+
+        profile = AuthorProfile(
+            author_key=author_key,
+            display_name=display_name,
+            blurb=blurb,
+            prompt_hash=prompt_hash(task.author_prompt),
+            model=self._model_name,
+            created_at=utc_now(),
+        )
+        self._profiles[author_key] = profile
+        self._taken_names.add(display_name.casefold())
+        if self._db is not None:
+            try:
+                self._db.upsert_author_profile(profile)
+            except Exception as exc:  # enrichment must not fail an issue
+                logger.warning(
+                    "Could not persist the byline for %r (%s).",
+                    author_key,
+                    exc,
+                )
+        logger.info(
+            "Author byline for %r: %s", author_key, display_name
+        )
+        return profile
+
+    async def _subtitle(self, task: ArticleTask, title: str) -> str:
+        """Generate (or fall back to) the article subtitle."""
+        subtitle = ""
+        if self._subtitle_agent is not None:
+            prompt = _SUBTITLE_PROMPT_TEMPLATE.format(
+                title=title or "(untitled)",
+                topic=task.topic,
+            )
+            try:
+                logger.info("Metadata subtitle prompt:\n%s", prompt)
+                result = await self._subtitle_agent.run(
+                    prompt,
+                    deps=SubtitleContext(
+                        title=title,
+                        topic=task.topic,
+                        taken_subtitles=tuple(self._taken_subtitles),
+                    ),
+                )
+                subtitle = result.output.subtitle.strip()
+            except Exception as exc:  # enrichment must not fail an issue
+                logger.warning(
+                    "Metadata agent could not generate a subtitle for "
+                    "article %d (%s); using the fallback.",
+                    task.position,
+                    exc,
+                )
+        if not subtitle:
+            subtitle = fallback_subtitle(task.topic)
+        self._taken_subtitles.append(subtitle)
+        return subtitle
+
+
+def _with_byline(article: GeneratedArticle) -> str:
+    """Insert the byline and blurb after the article title.
+
+    The article body is never modified: the lead paragraph is extracted
+    into metadata for future use, but it is not rendered here because the
+    article already contains it. The subtitle is also not rendered yet.
+    """
+    meta = article.metadata
+    if (
+        meta is None
+        or not meta.author_display_name
+        or not meta.author_blurb
+    ):
+        return article.markdown
+    body = article.markdown.strip()
+    lines = body.splitlines()
+    title_index: int | None = None
+    for index, line in enumerate(lines):
+        if line.strip().startswith("#"):
+            title_index = index
+            break
+    header = (
+        f"*By {meta.author_display_name}*\n\n"
+        f"{meta.author_blurb}"
+    )
+    if title_index is None:
+        return f"{header}\n\n{body}"
+    before = "\n".join(lines[: title_index + 1])
+    after = "\n".join(lines[title_index + 1 :]).strip()
+    return f"{before}\n\n{header}\n\n{after}".rstrip()
 
 
 def concatenate_articles(request: AssemblyRequest) -> str:
@@ -271,7 +540,7 @@ def concatenate_articles(request: AssemblyRequest) -> str:
     header = (
         f"# {request.magazine_name} - Issue #{request.issue_number}"
     )
-    articles = [article.markdown.strip() for article in request.articles]
+    articles = [_with_byline(article).strip() for article in request.articles]
     if not articles:
         return header + "\n"
     return "\n\n".join([header, *articles]).rstrip() + "\n"

@@ -139,6 +139,7 @@ class ArticleTask:
     format_name: str
     prompt: str
     urls: tuple[str, ...] = ()
+    author_prompt: str = ""
 
 
 @dataclass(frozen=True)
@@ -151,11 +152,37 @@ class WriteRequest:
 
 @dataclass(frozen=True)
 class ArticleMetadata:
-    """Per-article metadata produced after writing.
+    """Per-article metadata produced after the article has been written.
 
-    Intentionally empty for now: the metadata agent is a pass-through
-    placeholder so the step can be wired before its output format is decided.
+    ``title`` and ``lead`` are extracted deterministically from the draft
+    (the lead is a copy: the article keeps its opening paragraph). The
+    author byline is a stable fake identity cached per author voice. The
+    ``subtitle`` is stored but deliberately not rendered yet; it is meant
+    for a future magazine table of contents.
     """
+
+    title: str = ""
+    subtitle: str = ""
+    lead: str = ""
+    author_display_name: str = ""
+    author_blurb: str = ""
+
+
+@dataclass(frozen=True)
+class AuthorProfile:
+    """Stable byline identity cached for one author voice.
+
+    ``author_key`` is the internal catalog name (the author prompt file
+    stem, e.g. ``jaded-critic``); ``display_name`` is the fake human name
+    shown to readers.
+    """
+
+    author_key: str
+    display_name: str
+    blurb: str
+    prompt_hash: str
+    model: str
+    created_at: str
 
 
 @dataclass(frozen=True)

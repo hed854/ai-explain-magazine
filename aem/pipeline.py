@@ -329,6 +329,10 @@ class MagazinePipeline:
                         "The article step chain produced no draft for "
                         f"article {entry.article.position}."
                     )
+                if context.metadata is not None:
+                    self._db.save_article_metadata(
+                        entry.article.id, context.metadata
+                    )
                 generated.append(
                     GeneratedArticle(
                         position=entry.article.position,
@@ -525,6 +529,7 @@ class MagazinePipeline:
                 format_name=article_format.name,
                 prompt=prompt,
                 urls=article.input_urls,
+                author_prompt=author.prompt,
             )
             entries.append(
                 _PlanEntry(

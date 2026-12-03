@@ -49,8 +49,12 @@ class PromptTests(unittest.TestCase):
         self.assertIn("No specific editorial requirements.", prompt)
 
     def test_interviewer_instructions_require_interview_structure(self) -> None:
-        self.assertIn("interview", INTERVIEWER_INSTRUCTIONS.lower())
-        self.assertIn("question", INTERVIEWER_INSTRUCTIONS.lower())
+        instructions = INTERVIEWER_INSTRUCTIONS.lower()
+        self.assertIn("interview", instructions)
+        self.assertIn("question", instructions)
+        self.assertIn("level-2", instructions)
+        self.assertIn("bold", instructions)
+        self.assertIn("never use markdown headings", instructions)
 
 
 if __name__ == "__main__":

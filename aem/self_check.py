@@ -163,6 +163,7 @@ def _configured_models(
     return (
         ("Interviewer model", settings.interviewer_model),
         ("Writer model", settings.writer_model),
+        ("Metadata model", settings.metadata_model),
     )
 
 

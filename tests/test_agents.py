@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import random
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -13,6 +14,7 @@ from aem.agents import (
     concatenate_articles,
 )
 from aem.config import Settings
+from aem.db import Database
 from aem.models import (
     ArticleMetadata,
     ArticleSourceView,
@@ -112,24 +114,211 @@ class NotAgentTests(unittest.IsolatedAsyncioTestCase):
 
 
 class MetadataAgentTests(unittest.IsolatedAsyncioTestCase):
-    async def test_metadata_agent_is_a_pass_through_placeholder(self) -> None:
-        request = MetadataRequest(
-            task=ArticleTask(
-                position=1,
-                topic="Topic",
-                keywords=("alpha",),
-                author_name="it-teacher",
-                format_name="terminology",
-                prompt="Write an article.",
-            ),
-            draft="## Topic\n\nBody.",
+    def _task(
+        self,
+        author_name: str = "it-teacher",
+        topic: str = "Topic",
+    ) -> ArticleTask:
+        return ArticleTask(
+            position=1,
+            topic=topic,
+            keywords=("alpha",),
+            author_name=author_name,
+            format_name="terminology",
+            prompt="Write an article.",
+            author_prompt="A very technical writer who loves code.",
+        )
+
+    def _request(
+        self,
+        draft: str = "## Topic\n\nThe opening paragraph explains the idea.\n\nMore body text.",
+        author_name: str = "it-teacher",
+        topic: str = "Topic",
+    ) -> MetadataRequest:
+        return MetadataRequest(
+            task=self._task(author_name=author_name, topic=topic),
+            draft=draft,
             research="Some notes.",
         )
 
-        result = await MetadataAgent().run(request)
+    async def test_deterministic_agent_extracts_title_lead_and_fallbacks(
+        self,
+    ) -> None:
+        result = await MetadataAgent().run(self._request())
 
-        self.assertEqual(result.output, ArticleMetadata())
+        metadata = result.output
+        self.assertEqual(metadata.title, "Topic")
+        self.assertEqual(
+            metadata.lead, "The opening paragraph explains the idea."
+        )
+        self.assertRegex(
+            metadata.author_display_name, r"^[A-Z][a-z'’-]+ [A-Z][a-z'’-]+$"
+        )
+        self.assertIn(metadata.author_display_name, metadata.author_blurb)
+        self.assertNotIn("it-teacher", metadata.author_blurb.casefold())
+        self.assertNotIn("it-teacher", metadata.author_display_name.casefold())
+        self.assertEqual(metadata.subtitle, "A closer look at Topic")
+        self.assertNotEqual(metadata, ArticleMetadata())
+
+    async def test_same_author_gets_the_same_stable_byline(self) -> None:
+        agent = MetadataAgent()
+
+        first = await agent.run(self._request())
+        second = await agent.run(
+            MetadataRequest(
+                task=self._task(topic="Other topic"),
+                draft="## Other topic\n\nAnother opening paragraph.",
+                research="",
+            )
+        )
+
+        self.assertEqual(
+            first.output.author_display_name,
+            second.output.author_display_name,
+        )
+        self.assertEqual(
+            first.output.author_blurb, second.output.author_blurb
+        )
+
+    async def test_bylines_are_unique_across_authors(self) -> None:
+        agent = MetadataAgent()
+
+        first = await agent.run(
+            self._request(author_name="it-teacher", topic="First")
+        )
+        second = await agent.run(
+            self._request(
+                author_name="golden-retriever", topic="Second"
+            )
+        )
+
+        self.assertNotEqual(
+            first.output.author_display_name,
+            second.output.author_display_name,
+        )
+
+    async def test_profiles_are_persisted_and_reloaded(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            db = Database(Path(temporary) / "aem.db")
+            try:
+                agent = MetadataAgent(db=db)
+                first = await agent.run(self._request())
+
+                stored = db.get_author_profile("it-teacher")
+                self.assertIsNotNone(stored)
+                self.assertEqual(
+                    stored.display_name,
+                    first.output.author_display_name,
+                )
+                self.assertEqual(
+                    stored.blurb, first.output.author_blurb
+                )
+
+                reloaded = MetadataAgent(db=db)
+                second = await reloaded.run(
+                    MetadataRequest(
+                        task=self._task(topic="Later topic"),
+                        draft="## Later topic\n\nOpening.",
+                        research="",
+                    )
+                )
+                self.assertEqual(
+                    second.output.author_display_name,
+                    first.output.author_display_name,
+                )
+            finally:
+                db.close()
+
+    async def test_name_is_metadata(self) -> None:
         self.assertEqual(MetadataAgent().name, "metadata")
+
+
+class ReducerBylineTests(unittest.IsolatedAsyncioTestCase):
+    def _request(self, *articles: GeneratedArticle) -> AssemblyRequest:
+        return AssemblyRequest(
+            magazine_name="Test Magazine",
+            magazine_prompt="editorial line",
+            issue_number=7,
+            issue_title="The Issue",
+            articles=articles,
+        )
+
+    async def test_byline_and_blurb_are_rendered_without_duplicating_lead(
+        self,
+    ) -> None:
+        metadata = ArticleMetadata(
+            title="First",
+            subtitle="An unused subtitle for later",
+            lead="Body one.",
+            author_display_name="Martin Keller",
+            author_blurb=(
+                "Martin Keller is a veteran technology writer."
+            ),
+        )
+        article = GeneratedArticle(
+            position=1,
+            topic="First",
+            author_name="it-teacher",
+            format_name="deep-dive",
+            markdown="## First\n\nBody one.\n\nMore text.",
+            metadata=metadata,
+        )
+
+        result = await NotAgent(concatenate_articles).run(
+            self._request(article)
+        )
+
+        self.assertEqual(
+            result.output,
+            "# Test Magazine - Issue #7\n\n"
+            "## First\n\n"
+            "*By Martin Keller*\n\n"
+            "Martin Keller is a veteran technology writer.\n\n"
+            "Body one.\n\n"
+            "More text.\n",
+        )
+        self.assertEqual(result.output.count("Body one."), 1)
+
+    async def test_subtitle_is_never_rendered(self) -> None:
+        metadata = ArticleMetadata(
+            title="First",
+            subtitle="An unused subtitle for later",
+            lead="Body one.",
+            author_display_name="Martin Keller",
+            author_blurb="Martin Keller is a veteran technology writer.",
+        )
+        article = GeneratedArticle(
+            position=1,
+            topic="First",
+            author_name="it-teacher",
+            format_name="deep-dive",
+            markdown="## First\n\nBody one.",
+            metadata=metadata,
+        )
+
+        result = await NotAgent(concatenate_articles).run(
+            self._request(article)
+        )
+
+        self.assertNotIn("An unused subtitle", result.output)
+
+    async def test_articles_without_metadata_are_unchanged(self) -> None:
+        article = GeneratedArticle(
+            position=1,
+            topic="First",
+            author_name="it-teacher",
+            format_name="deep-dive",
+            markdown="## First\n\nBody one.\n",
+        )
+
+        result = await NotAgent(concatenate_articles).run(
+            self._request(article)
+        )
+
+        self.assertEqual(
+            result.output,
+            "# Test Magazine - Issue #7\n\n## First\n\nBody one.\n",
+        )
 
 
 class MapperNotAgentTests(unittest.IsolatedAsyncioTestCase):

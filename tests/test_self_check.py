@@ -70,6 +70,7 @@ class SelfCheckTests(unittest.TestCase):
             api_key="test-key",
             interviewer_model="ibm/granite",
             writer_model="google/gemma",
+            metadata_model="ibm/granite-4-h-tiny",
             temperature=0.0,
             check_timeout=2.0,
             log_level=logging.INFO,
@@ -81,12 +82,13 @@ class SelfCheckTests(unittest.TestCase):
                 "data": [
                     {"id": "ibm/granite"},
                     {"id": "google/gemma"},
+                    {"id": "ibm/granite-4-h-tiny"},
                 ]
             }
         )
         results = check_lm_studio(self._settings(base_url))
 
-        self.assertEqual(len(results), 4)
+        self.assertEqual(len(results), 5)
         self.assertTrue(
             all(result.status is CheckStatus.OK for result in results)
         )
@@ -97,6 +99,7 @@ class SelfCheckTests(unittest.TestCase):
                 "Available models",
                 "Interviewer model",
                 "Writer model",
+                "Metadata model",
             ],
         )
 
@@ -107,6 +110,7 @@ class SelfCheckTests(unittest.TestCase):
 
         self.assertIs(by_name["Interviewer model"].status, CheckStatus.OK)
         self.assertIs(by_name["Writer model"].status, CheckStatus.WARNING)
+        self.assertIs(by_name["Metadata model"].status, CheckStatus.WARNING)
         self.assertIn("google/gemma", by_name["Writer model"].detail)
 
     def test_api_error_payload_is_an_error(self) -> None:

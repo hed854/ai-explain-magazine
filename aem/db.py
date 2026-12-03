@@ -12,8 +12,10 @@ from typing import Iterable, Sequence
 
 from .models import (
     Article,
+    ArticleMetadata,
     ArticlePlanUpdate,
     ArticleSource,
+    AuthorProfile,
     Issue,
     Magazine,
 )
@@ -80,6 +82,34 @@ MIGRATIONS: tuple[Migration, ...] = (
             """
             CREATE INDEX IF NOT EXISTS idx_articles_issue
                 ON articles(issue_id, position)
+            """,
+        ),
+    ),
+    Migration(
+        version=2,
+        name="author profiles and article metadata",
+        statements=(
+            """
+            CREATE TABLE IF NOT EXISTS author_profiles (
+                author_key TEXT PRIMARY KEY,
+                display_name TEXT NOT NULL UNIQUE,
+                blurb TEXT NOT NULL,
+                prompt_hash TEXT NOT NULL,
+                model TEXT NOT NULL,
+                created_at TEXT NOT NULL
+            )
+            """,
+            """
+            CREATE TABLE IF NOT EXISTS article_metadata (
+                article_id INTEGER PRIMARY KEY
+                    REFERENCES articles(id) ON DELETE CASCADE,
+                title TEXT NOT NULL DEFAULT '',
+                subtitle TEXT NOT NULL DEFAULT '',
+                lead TEXT NOT NULL DEFAULT '',
+                author_display_name TEXT NOT NULL DEFAULT '',
+                author_blurb TEXT NOT NULL DEFAULT '',
+                generated_at TEXT NOT NULL
+            )
             """,
         ),
     ),
@@ -386,6 +416,103 @@ class Database:
         )
         return [self._row_to_article(row) for row in rows]
 
+    # -- author profiles ---------------------------------------------------
+
+    def list_author_profiles(self) -> list[AuthorProfile]:
+        rows = self._conn.execute(
+            "SELECT * FROM author_profiles ORDER BY author_key"
+        ).fetchall()
+        logger.debug("SQL: list author profiles -> %d row(s)", len(rows))
+        return [self._row_to_author_profile(row) for row in rows]
+
+    def get_author_profile(self, author_key: str) -> AuthorProfile | None:
+        row = self._conn.execute(
+            "SELECT * FROM author_profiles WHERE author_key = ?",
+            (author_key,),
+        ).fetchone()
+        return self._row_to_author_profile(row) if row else None
+
+    def upsert_author_profile(self, profile: AuthorProfile) -> None:
+        logger.debug(
+            "SQL: upsert author profile %r (display_name=%r)",
+            profile.author_key,
+            profile.display_name,
+        )
+        with self._conn:
+            self._conn.execute(
+                """
+                INSERT INTO author_profiles(
+                    author_key, display_name, blurb, prompt_hash, model,
+                    created_at
+                ) VALUES (?, ?, ?, ?, ?, ?)
+                ON CONFLICT(author_key) DO UPDATE SET
+                    display_name = excluded.display_name,
+                    blurb = excluded.blurb,
+                    prompt_hash = excluded.prompt_hash,
+                    model = excluded.model,
+                    created_at = excluded.created_at
+                """,
+                (
+                    profile.author_key,
+                    profile.display_name,
+                    profile.blurb,
+                    profile.prompt_hash,
+                    profile.model,
+                    profile.created_at,
+                ),
+            )
+
+    # -- article metadata --------------------------------------------------
+
+    def save_article_metadata(
+        self, article_id: int, metadata: ArticleMetadata
+    ) -> None:
+        logger.debug(
+            "SQL: save article metadata for article_id=%d", article_id
+        )
+        with self._conn:
+            self._conn.execute(
+                """
+                INSERT INTO article_metadata(
+                    article_id, title, subtitle, lead,
+                    author_display_name, author_blurb, generated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(article_id) DO UPDATE SET
+                    title = excluded.title,
+                    subtitle = excluded.subtitle,
+                    lead = excluded.lead,
+                    author_display_name = excluded.author_display_name,
+                    author_blurb = excluded.author_blurb,
+                    generated_at = excluded.generated_at
+                """,
+                (
+                    article_id,
+                    metadata.title,
+                    metadata.subtitle,
+                    metadata.lead,
+                    metadata.author_display_name,
+                    metadata.author_blurb,
+                    utc_now(),
+                ),
+            )
+
+    def get_article_metadata(
+        self, article_id: int
+    ) -> ArticleMetadata | None:
+        row = self._conn.execute(
+            "SELECT * FROM article_metadata WHERE article_id = ?",
+            (article_id,),
+        ).fetchone()
+        if row is None:
+            return None
+        return ArticleMetadata(
+            title=str(row["title"] or ""),
+            subtitle=str(row["subtitle"] or ""),
+            lead=str(row["lead"] or ""),
+            author_display_name=str(row["author_display_name"] or ""),
+            author_blurb=str(row["author_blurb"] or ""),
+        )
+
     # -- row mapping -------------------------------------------------------
 
     @staticmethod
@@ -424,6 +551,17 @@ class Database:
             author_name=row["author_name"],
             format_name=row["format_name"],
             prompt=str(row["prompt"] or ""),
+        )
+
+    @staticmethod
+    def _row_to_author_profile(row: sqlite3.Row) -> AuthorProfile:
+        return AuthorProfile(
+            author_key=str(row["author_key"]),
+            display_name=str(row["display_name"]),
+            blurb=str(row["blurb"]),
+            prompt_hash=str(row["prompt_hash"]),
+            model=str(row["model"]),
+            created_at=str(row["created_at"]),
         )
 
 

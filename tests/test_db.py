@@ -1,11 +1,18 @@
 from __future__ import annotations
 
+import sqlite3
 import tempfile
 import unittest
+from dataclasses import replace
 from pathlib import Path
 
 from aem.db import Database, utc_now
-from aem.models import ArticlePlanUpdate, ArticleSource
+from aem.models import (
+    ArticleMetadata,
+    ArticlePlanUpdate,
+    ArticleSource,
+    AuthorProfile,
+)
 
 
 class DatabaseTests(unittest.TestCase):
@@ -39,10 +46,10 @@ class DatabaseTests(unittest.TestCase):
         )
 
     def test_migration_is_applied_once(self) -> None:
-        self.assertEqual(self.db.schema_version, 1)
+        self.assertEqual(self.db.schema_version, 2)
         self.db.close()
         self.db = Database(self.root / "aem.db")
-        self.assertEqual(self.db.schema_version, 1)
+        self.assertEqual(self.db.schema_version, 2)
 
     def test_magazine_roundtrip_and_case_insensitive_lookup(self) -> None:
         magazine = self._magazine()
@@ -131,6 +138,78 @@ class DatabaseTests(unittest.TestCase):
     def test_article_requires_a_source(self) -> None:
         with self.assertRaises(ValueError):
             ArticleSource()
+
+    def _profile(self, author_key: str = "it-teacher") -> AuthorProfile:
+        return AuthorProfile(
+            author_key=author_key,
+            display_name="Martin Keller",
+            blurb="Martin Keller writes about technology.",
+            prompt_hash="hash",
+            model="ibm/granite-4-h-tiny",
+            created_at=utc_now(),
+        )
+
+    def test_author_profile_roundtrip_and_upsert(self) -> None:
+        profile = self._profile()
+        self.assertIsNone(self.db.get_author_profile("it-teacher"))
+        self.db.upsert_author_profile(profile)
+
+        self.assertEqual(self.db.get_author_profile("it-teacher"), profile)
+        self.assertEqual(self.db.list_author_profiles(), [profile])
+
+        updated = replace(profile, blurb="Martin Keller rewrote his bio.")
+        self.db.upsert_author_profile(updated)
+        self.assertEqual(self.db.get_author_profile("it-teacher"), updated)
+        self.assertEqual(len(self.db.list_author_profiles()), 1)
+
+    def test_author_profile_display_names_are_unique(self) -> None:
+        self.db.upsert_author_profile(self._profile("it-teacher"))
+        clash = self._profile("detective")
+
+        with self.assertRaises(sqlite3.IntegrityError):
+            self.db.upsert_author_profile(clash)
+
+    def test_article_metadata_roundtrip_and_upsert(self) -> None:
+        magazine = self._magazine()
+        issue = self._issue(magazine)
+        article_id = self.db.list_articles(issue.id)[0].id
+        metadata = ArticleMetadata(
+            title="Attention is all you need",
+            subtitle="Inside the transformer boom",
+            lead="The opening paragraph explains the idea.",
+            author_display_name="Martin Keller",
+            author_blurb="Martin Keller writes about technology.",
+        )
+
+        self.assertIsNone(self.db.get_article_metadata(article_id))
+        self.db.save_article_metadata(article_id, metadata)
+        self.assertEqual(self.db.get_article_metadata(article_id), metadata)
+
+        updated = replace(metadata, subtitle="A different deck")
+        self.db.save_article_metadata(article_id, updated)
+        self.assertEqual(self.db.get_article_metadata(article_id), updated)
+
+    def test_article_metadata_cascades_but_profiles_survive(self) -> None:
+        magazine = self._magazine()
+        issue = self._issue(magazine)
+        article_id = self.db.list_articles(issue.id)[0].id
+        self.db.save_article_metadata(
+            article_id,
+            ArticleMetadata(title="T", lead="L"),
+        )
+        self.db.upsert_author_profile(self._profile())
+
+        self.db.delete_issue(issue.id)
+
+        self.assertIsNone(self.db.get_article_metadata(article_id))
+        self.assertEqual(
+            self.db.get_author_profile("it-teacher"), self._profile()
+        )
+
+        self.db.delete_magazine(magazine.id)
+        self.assertEqual(
+            self.db.get_author_profile("it-teacher"), self._profile()
+        )
 
 
 if __name__ == "__main__":

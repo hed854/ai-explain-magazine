@@ -261,6 +261,8 @@ def cmd_self_check(args: argparse.Namespace, console: Console) -> int:
     config_body.append(settings.interviewer_model)
     config_body.append("\nWriter model  ", style="dim")
     config_body.append(settings.writer_model)
+    config_body.append("\nMetadata      ", style="dim")
+    config_body.append(settings.metadata_model)
     config_body.append("\nLog level     ", style="dim")
     config_body.append(logging.getLevelName(settings.log_level))
     config_body.append("\nData dir      ", style="dim")
@@ -686,6 +688,7 @@ def cmd_generate_issue(args: argparse.Namespace, console: Console) -> int:
 
         writer = PydanticWriter(settings)
         interviewer = PydanticInterviewer(settings)
+        metadata_agent = MetadataAgent(settings, db)
         steps = PipelineSteps(
             mapper=MapperNotAgent(),
             article_steps=(
@@ -698,7 +701,7 @@ def cmd_generate_issue(args: argparse.Namespace, console: Console) -> int:
                         ArticleRoute(writer),
                     )
                 ),
-                MetadataStep(MetadataAgent()),
+                MetadataStep(metadata_agent),
             ),
             reducer=NotAgent(concatenate_articles, name="reducer"),
         )

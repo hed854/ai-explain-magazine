@@ -19,6 +19,7 @@ DEFAULT_GENERATION_RETRIES = 0
 DEFAULT_API_KEY = "lm-studio"
 DEFAULT_INTERVIEWER_MODEL = "ibm/granite-3.3-8b-instruct"
 DEFAULT_WRITER_MODEL = "google/gemma-3-12b"
+DEFAULT_METADATA_MODEL = "ibm/granite-4-h-tiny"
 DEFAULT_LOG_LEVEL = "INFO"
 
 LOG_LEVELS = {
@@ -102,6 +103,7 @@ class Settings:
     api_key: str
     interviewer_model: str
     writer_model: str
+    metadata_model: str = DEFAULT_METADATA_MODEL
     temperature: float | None = None
     generation_timeout: float = DEFAULT_GENERATION_TIMEOUT
     generation_retries: int = DEFAULT_GENERATION_RETRIES
@@ -155,6 +157,10 @@ class Settings:
             or DEFAULT_INTERVIEWER_MODEL,
             writer_model=os.getenv("AEM_WRITER_MODEL", DEFAULT_WRITER_MODEL).strip()
             or DEFAULT_WRITER_MODEL,
+            metadata_model=os.getenv(
+                "AEM_METADATA_MODEL", DEFAULT_METADATA_MODEL
+            ).strip()
+            or DEFAULT_METADATA_MODEL,
             temperature=_env_float("AEM_TEMPERATURE"),
             generation_timeout=(
                 generation_timeout or DEFAULT_GENERATION_TIMEOUT

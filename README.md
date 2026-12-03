@@ -13,13 +13,22 @@ small PydanticAI pipeline running against an OpenAI-compatible local server
    - `WriteStep` routes the `interview` format to the **Interviewer Agent**
      (IBM Granite) and every other format to the **Writer Agent**
      (Gemma 12B QAT).
-   - `MetadataStep` runs `MetadataAgent`, a pass-through placeholder that
-     currently produces no metadata.
+   - `MetadataStep` runs the **Metadata Agent** (IBM Granite 4 tiny by
+     default, see `AEM_METADATA_MODEL`) after the article is written. It
+     extracts the article title, copies the lead (the article keeps its
+     opening paragraph), generates the article subtitle — stored in the
+     database but not rendered yet, it is meant for a future table of
+     contents — and assigns a **stable fake author byline**: a plausible
+     human name plus a short third-person bio, generated once per author
+     voice and persisted in the database so it never changes between
+     issues. The byline and subtitle use PydanticAI native JSON-schema
+     structured output with output validators (no function tools).
    - An optional `ResearchStep` is already available and can be inserted before
      `WriteStep`; its notes are passed to the writer.
 3. **Reducer** is a deterministic `NotAgent`: it writes an H1 with the magazine
-   name and issue number, then concatenates the article Markdown. No LLM is
-   involved.
+   name and issue number, then renders each article with its byline and author
+   blurb. The extracted lead is stored for later use but not rendered again.
+   No LLM is involved.
 
 All agents implement the same minimal contract:
 `await agent.run(request) -> AgentResult[output]`. This applies to
@@ -62,6 +71,7 @@ AEM_BASE_URL=http://localhost:1234/v1
 AEM_API_KEY=lm-studio
 AEM_INTERVIEWER_MODEL=ibm/granite-3.3-8b-instruct
 AEM_WRITER_MODEL=google/gemma-3-12b
+AEM_METADATA_MODEL=ibm/granite-4-h-tiny
 AEM_GENERATION_TIMEOUT=1800
 AEM_GENERATION_RETRIES=0
 AEM_LOG_LEVEL=INFO
@@ -181,6 +191,11 @@ level applies to that file and to the Rich console output.
 - **Format prompts**: `data/formats/<name>.md`. Same rules as authors.
 - Generated Markdown is **not** stored in SQLite. Article prompts, topics,
   sources, chosen authors and formats are stored in SQLite.
+- **Author profiles**: stable fake bylines (display name + bio) per author
+  voice, stored in the `author_profiles` table so names never change
+  between issues.
+- **Article metadata**: title, subtitle, copied lead and the author byline
+  snapshot are stored in the `article_metadata` table.
 
 Storage paths can be overridden with `AEM_DATA_DIR`, `AEM_LIBRARY_DIR`,
 `AEM_AUTHORS_DIR`, `AEM_FORMATS_DIR` and `AEM_DB_PATH`.
@@ -230,10 +245,16 @@ inserted, removed or reordered without changing the pipeline engine. The
 writer receives a `WriteRequest` containing the planned `ArticleTask` and any
 research notes produced by an earlier `ResearchStep`.
 
-`MetadataAgent` currently returns an empty `ArticleMetadata`. Replace its
-`run` implementation when the metadata format is decided; the step and the
-`GeneratedArticle.metadata` plumbing are already in place. Metadata is passed
-to the reducer in memory and is not persisted in SQLite yet.
+`MetadataAgent` runs after each article is written. It extracts the title
+and lead deterministically from the draft (the lead is a copy: the article
+keeps its opening paragraph), generates the subtitle with the metadata model
+(`AEM_METADATA_MODEL`, Granite 4 tiny by default), and assigns a stable fake
+author byline (display name + bio) cached per author voice in the
+`author_profiles` table. The subtitle and the copied lead are stored in the
+`article_metadata` table but not rendered yet; the reducer only renders the
+byline and the author blurb, so the lead never appears twice. A deterministic
+fallback covers every metadata field when the model call fails, so enrichment
+never fails an issue.
 
 ## Default author and format stubs
 
