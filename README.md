@@ -18,17 +18,20 @@ small PydanticAI pipeline running against an OpenAI-compatible local server
      extracts the article title, copies the lead (the article keeps its
      opening paragraph), generates the article subtitle — stored in the
      database but not rendered yet, it is meant for a future table of
-     contents — and assigns a **stable fake author byline**: a plausible
-     human name plus a short third-person bio, generated once per author
-     voice and persisted in the database so it never changes between
-     issues. The byline and subtitle use PydanticAI native JSON-schema
-     structured output with output validators (no function tools).
+     contents — generates a **per-article author blurb**, and assigns a
+     **stable fake author byline**: a plausible human name generated once
+     per author voice and persisted in the database so it never changes
+     between issues. The name's implied sex selects the matching portrait
+     (`<author>-01.png` for male, `<author>-02.png` for female). The blurb
+     is article-specific and is not cached per author. The byline, subtitle
+     and blurb use PydanticAI native JSON-schema structured output with
+     output validators (no function tools).
    - An optional `ResearchStep` is already available and can be inserted before
      `WriteStep`; its notes are passed to the writer.
 3. **Reducer** is a deterministic `NotAgent`: it writes an H1 with the magazine
-   name and issue number, then renders each article with its byline and author
-   blurb. The extracted lead is stored for later use but not rendered again.
-   No LLM is involved.
+   name and issue number, then renders each article with its portrait, byline
+   and author blurb. The portrait link is issue-relative. The extracted lead
+   is stored for later use but not rendered again. No LLM is involved.
 
 All agents implement the same minimal contract:
 `await agent.run(request) -> AgentResult[output]`. This applies to
@@ -191,11 +194,13 @@ level applies to that file and to the Rich console output.
 - **Format prompts**: `data/formats/<name>.md`. Same rules as authors.
 - Generated Markdown is **not** stored in SQLite. Article prompts, topics,
   sources, chosen authors and formats are stored in SQLite.
-- **Author profiles**: stable fake bylines (display name + bio) per author
-  voice, stored in the `author_profiles` table so names never change
-  between issues.
-- **Article metadata**: title, subtitle, copied lead and the author byline
-  snapshot are stored in the `article_metadata` table.
+- **Author profiles**: stable fake display names, inferred sex and portrait
+  paths per author voice, stored in the `author_profiles` table so they never
+  change between issues.
+- **Article metadata**: title, subtitle, copied lead, per-article author
+  blurb and portrait snapshot are stored in the `article_metadata` table.
+- **Author portraits**: `data/authors/<name>-01.png` for male and
+  `<name>-02.png` for female. The catalog loader ignores images.
 
 Storage paths can be overridden with `AEM_DATA_DIR`, `AEM_LIBRARY_DIR`,
 `AEM_AUTHORS_DIR`, `AEM_FORMATS_DIR` and `AEM_DB_PATH`.
@@ -247,14 +252,18 @@ research notes produced by an earlier `ResearchStep`.
 
 `MetadataAgent` runs after each article is written. It extracts the title
 and lead deterministically from the draft (the lead is a copy: the article
-keeps its opening paragraph), generates the subtitle with the metadata model
-(`AEM_METADATA_MODEL`, Granite 4 tiny by default), and assigns a stable fake
-author byline (display name + bio) cached per author voice in the
-`author_profiles` table. The subtitle and the copied lead are stored in the
-`article_metadata` table but not rendered yet; the reducer only renders the
-byline and the author blurb, so the lead never appears twice. A deterministic
-fallback covers every metadata field when the model call fails, so enrichment
-never fails an issue.
+keeps its opening paragraph), generates the subtitle and the **per-article
+author blurb** with the metadata model (`AEM_METADATA_MODEL`, Granite 4 tiny
+by default), and assigns a stable fake display name cached per author voice
+in the `author_profiles` table. The name stays stable. Its implied sex is
+inferred from the name, then the matching portrait is selected:
+`<author>-01.png` for male, `<author>-02.png` for female. The blurb is
+generated for each article from its title and topic rather than cached per
+author. The subtitle and copied lead are stored but not rendered; the reducer
+renders the portrait, byline and blurb, so the lead never appears twice. A
+deterministic fallback covers every metadata field when the model call fails,
+so enrichment never fails an issue; the fallback blurb also mentions the
+article topic.
 
 ## Default author and format stubs
 
@@ -262,9 +271,15 @@ The repository ships these stubs:
 
 - `data/authors/it-teacher.md`
 - `data/authors/golden-retriever.md`
+- `data/authors/detective.md`
+- `data/authors/jaded-critic.md`
 - `data/formats/terminology.md`
 - `data/formats/deep-dive.md`
 - `data/formats/interview.md`
+
+Each author can ship `<name>-01.png` (male portrait) and `<name>-02.png`
+(female portrait). The metadata agent infers the byline's sex from the
+generated name and uses the matching file.
 
 When the random mapper selects the `interview` format, the pipeline routes that
 article to the IBM Granite Interviewer Agent instead of the Gemma Writer Agent.

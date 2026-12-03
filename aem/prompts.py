@@ -52,25 +52,35 @@ Rules:
 - The byline is a plausible human name: 2-3 capitalized words, like a real \
 first and last name. It must not be a known public figure and must not \
 contain the internal persona key.
-- Write an original third-person bio of 25-50 words that captures the \
-persona's voice and interests, and naturally mentions the byline name.
-- Never mention AI, language models, prompts or the fact that the name is \
-invented.
-- Do not copy the persona description verbatim; write the bio in the same \
-spirit with your own words.
-- Return only the requested fields.
+- Return only the requested field.
+"""
+
+SEX_INSTRUCTIONS = """\
+You are a magazine editorial assistant. Given a human byline name, state \
+the sex conventionally implied by that name.
+
+Rules:
+- Return "male" or "female" only.
+- If the name is ambiguous, choose the most likely conventional reading.
+- Return only the requested field.
 """
 
 SUBTITLE_INSTRUCTIONS = """\
-You are a magazine editorial assistant. Write a subtitle (a deck) for a \
-finished article, described by the user.
+You are a magazine editorial assistant. Write a subtitle (a deck) and an \
+author bio for one finished article, described by the user.
 
 Rules:
-- 5-12 words that complement the title and tease the article without \
-spoiling its conclusion.
-- Do not reuse the title's words, do not end with a period, no clickbait.
+- Subtitle: 5-12 words that complement the title and tease the article \
+without spoiling its conclusion. Do not reuse the title's words, do not \
+end with a period, no clickbait.
+- Author bio: 25-50 words in the third person, mentioning the byline name \
+and capturing the persona's voice. It must be specific to this article's \
+title and topic, not a generic bio.
+- Do not copy the persona description or the article title verbatim. Never \
+mention AI, language models, prompts, personas or the fact that the name \
+is invented.
 - Match the magazine's editorial tone.
-- Return only the requested field.
+- Return only the requested fields.
 """
 
 

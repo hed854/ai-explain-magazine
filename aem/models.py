@@ -156,9 +156,10 @@ class ArticleMetadata:
 
     ``title`` and ``lead`` are extracted deterministically from the draft
     (the lead is a copy: the article keeps its opening paragraph). The
-    author byline is a stable fake identity cached per author voice. The
-    ``subtitle`` is stored but deliberately not rendered yet; it is meant
-    for a future magazine table of contents.
+    author display name is a stable fake identity cached per author voice;
+    the ``author_blurb`` is generated per article. The ``subtitle`` is
+    stored but deliberately not rendered yet; it is meant for a future
+    magazine table of contents.
     """
 
     title: str = ""
@@ -166,6 +167,7 @@ class ArticleMetadata:
     lead: str = ""
     author_display_name: str = ""
     author_blurb: str = ""
+    author_portrait: str = ""
 
 
 @dataclass(frozen=True)
@@ -174,7 +176,9 @@ class AuthorProfile:
 
     ``author_key`` is the internal catalog name (the author prompt file
     stem, e.g. ``jaded-critic``); ``display_name`` is the fake human name
-    shown to readers.
+    shown to readers; ``sex`` and ``portrait`` select the matching image.
+    ``blurb`` is a legacy column kept for database compatibility; per-article
+    blurbs live in ``ArticleMetadata``.
     """
 
     author_key: str
@@ -183,6 +187,8 @@ class AuthorProfile:
     prompt_hash: str
     model: str
     created_at: str
+    sex: str = ""
+    portrait: str = ""
 
 
 @dataclass(frozen=True)
@@ -211,6 +217,7 @@ class AssemblyRequest:
     issue_number: int
     issue_title: str
     articles: tuple[GeneratedArticle, ...]
+    issue_directory: Path | None = None
 
 
 @dataclass(frozen=True)

@@ -424,6 +424,9 @@ class PipelineTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(metadata.lead, "Body 2.")
         self.assertTrue(metadata.author_display_name)
         self.assertIn(metadata.author_display_name, metadata.author_blurb)
+        self.assertRegex(
+            metadata.author_portrait, r"it-teacher-0[12]\.png$"
+        )
         self.assertNotIn("An unused", metadata.subtitle)
 
     async def test_writers_run_in_article_order_even_if_mapper_reorders(

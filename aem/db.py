@@ -113,6 +113,24 @@ MIGRATIONS: tuple[Migration, ...] = (
             """,
         ),
     ),
+    Migration(
+        version=3,
+        name="author sex and portraits",
+        statements=(
+            """
+            ALTER TABLE author_profiles
+                ADD COLUMN sex TEXT NOT NULL DEFAULT ''
+            """,
+            """
+            ALTER TABLE author_profiles
+                ADD COLUMN portrait TEXT NOT NULL DEFAULT ''
+            """,
+            """
+            ALTER TABLE article_metadata
+                ADD COLUMN author_portrait TEXT NOT NULL DEFAULT ''
+            """,
+        ),
+    ),
 )
 
 
@@ -443,14 +461,16 @@ class Database:
                 """
                 INSERT INTO author_profiles(
                     author_key, display_name, blurb, prompt_hash, model,
-                    created_at
-                ) VALUES (?, ?, ?, ?, ?, ?)
+                    created_at, sex, portrait
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(author_key) DO UPDATE SET
                     display_name = excluded.display_name,
                     blurb = excluded.blurb,
                     prompt_hash = excluded.prompt_hash,
                     model = excluded.model,
-                    created_at = excluded.created_at
+                    created_at = excluded.created_at,
+                    sex = excluded.sex,
+                    portrait = excluded.portrait
                 """,
                 (
                     profile.author_key,
@@ -459,6 +479,8 @@ class Database:
                     profile.prompt_hash,
                     profile.model,
                     profile.created_at,
+                    profile.sex,
+                    profile.portrait,
                 ),
             )
 
@@ -475,14 +497,16 @@ class Database:
                 """
                 INSERT INTO article_metadata(
                     article_id, title, subtitle, lead,
-                    author_display_name, author_blurb, generated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                    author_display_name, author_blurb, author_portrait,
+                    generated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(article_id) DO UPDATE SET
                     title = excluded.title,
                     subtitle = excluded.subtitle,
                     lead = excluded.lead,
                     author_display_name = excluded.author_display_name,
                     author_blurb = excluded.author_blurb,
+                    author_portrait = excluded.author_portrait,
                     generated_at = excluded.generated_at
                 """,
                 (
@@ -492,6 +516,7 @@ class Database:
                     metadata.lead,
                     metadata.author_display_name,
                     metadata.author_blurb,
+                    metadata.author_portrait,
                     utc_now(),
                 ),
             )
@@ -511,6 +536,7 @@ class Database:
             lead=str(row["lead"] or ""),
             author_display_name=str(row["author_display_name"] or ""),
             author_blurb=str(row["author_blurb"] or ""),
+            author_portrait=str(row["author_portrait"] or ""),
         )
 
     # -- row mapping -------------------------------------------------------
@@ -562,6 +588,8 @@ class Database:
             prompt_hash=str(row["prompt_hash"]),
             model=str(row["model"]),
             created_at=str(row["created_at"]),
+            sex=str(row["sex"] or ""),
+            portrait=str(row["portrait"] or ""),
         )
 
 

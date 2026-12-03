@@ -1,18 +1,24 @@
 from __future__ import annotations
 
 import unittest
+from pathlib import Path
 
 from pydantic_ai import ModelRetry
 
 from aem.metadata import (
     AuthorContext,
     SubtitleContext,
+    clean_author_blurb,
     extract_lead,
     extract_title,
     fallback_blurb,
     fallback_display_name,
+    fallback_sex,
     fallback_subtitle,
+    portrait_path,
     prompt_hash,
+    strip_html_tags,
+    validate_article_metadata,
     validate_author_profile,
     validate_subtitle,
 )
@@ -115,15 +121,59 @@ class FallbackTests(unittest.TestCase):
             {name.casefold() for name in taken},
         )
 
+    def test_fallback_sex_uses_name_hints_and_persona(self) -> None:
+        self.assertEqual(fallback_sex("Martin Keller"), "male")
+        self.assertEqual(fallback_sex("Vera Winter"), "female")
+        self.assertEqual(
+            fallback_sex("jaded-critic", "He likes retro tech."), "male"
+        )
+        self.assertEqual(
+            fallback_sex("jaded-critic", "She likes retro tech."), "female"
+        )
+
+    def test_fallback_name_respects_requested_sex(self) -> None:
+        male = fallback_display_name("jaded-critic", sex="male")
+        female = fallback_display_name("jaded-critic", sex="female")
+        self.assertEqual(fallback_sex(male), "male")
+        self.assertEqual(fallback_sex(female), "female")
+
+    def test_portrait_path_uses_sex_suffix(self) -> None:
+        authors = Path("data/authors")
+        self.assertEqual(
+            portrait_path(authors, "detective", "male"),
+            authors / "detective-01.png",
+        )
+        self.assertEqual(
+            portrait_path(authors, "detective", "female"),
+            authors / "detective-02.png",
+        )
+
     def test_blurb_mentions_the_byline_and_stays_third_person(self) -> None:
         blurb = fallback_blurb(
             "jaded-critic",
             "An experienced but disillusioned writer. Prone to tangents.",
             "Martin Keller",
+            "nvidia blackwell",
         )
         self.assertIn("Martin Keller", blurb)
+        self.assertIn("nvidia blackwell", blurb)
         self.assertNotRegex(blurb, r"(?i)\b(i|we|you|your|my)\b")
         self.assertLessEqual(len(blurb.split()), 50)
+
+    def test_blurb_changes_with_the_article_topic(self) -> None:
+        first = fallback_blurb(
+            "jaded-critic",
+            "An experienced but disillusioned writer. Prone to tangents.",
+            "Martin Keller",
+            "nvidia blackwell",
+        )
+        second = fallback_blurb(
+            "jaded-critic",
+            "An experienced but disillusioned writer. Prone to tangents.",
+            "Martin Keller",
+            "local tool calling",
+        )
+        self.assertNotEqual(first, second)
 
     def test_subtitle_uses_the_topic(self) -> None:
         self.assertEqual(
@@ -149,38 +199,24 @@ class AuthorProfileValidatorTests(unittest.TestCase):
         )
 
     def _valid(self) -> AuthorProfileOut:
-        return AuthorProfileOut(
-            display_name="Martin Keller",
-            blurb=(
-                "Martin Keller has spent more than two decades covering "
-                "the technology industry with a permanently weary eye. "
-                "He still prefers the honest hum of retro machines over "
-                "shiny new ones."
-            ),
-        )
+        return AuthorProfileOut(display_name="Martin Keller")
 
     def test_valid_profile_passes(self) -> None:
         data = validate_author_profile(self._context(), self._valid())
         self.assertEqual(data.display_name, "Martin Keller")
 
     def test_short_name_is_rejected(self) -> None:
-        data = AuthorProfileOut(
-            display_name="Keller", blurb=self._valid().blurb
-        )
+        data = AuthorProfileOut(display_name="Keller")
         with self.assertRaises(ModelRetry):
             validate_author_profile(self._context(), data)
 
     def test_public_figure_name_is_rejected(self) -> None:
-        data = AuthorProfileOut(
-            display_name="Jensen Huang", blurb=self._valid().blurb
-        )
+        data = AuthorProfileOut(display_name="Jensen Huang")
         with self.assertRaises(ModelRetry):
             validate_author_profile(self._context(), data)
 
     def test_internal_key_in_name_is_rejected(self) -> None:
-        data = AuthorProfileOut(
-            display_name="Jaded Critic", blurb=self._valid().blurb
-        )
+        data = AuthorProfileOut(display_name="Jaded Critic")
         with self.assertRaises(ModelRetry):
             validate_author_profile(self._context(), data)
 
@@ -189,64 +225,15 @@ class AuthorProfileValidatorTests(unittest.TestCase):
         with self.assertRaises(ModelRetry):
             validate_author_profile(context, self._valid())
 
-    def test_blurb_word_count_is_enforced(self) -> None:
-        data = AuthorProfileOut(
-            display_name="Martin Keller",
-            blurb="Martin Keller writes things.",
-        )
-        with self.assertRaises(ModelRetry):
-            validate_author_profile(self._context(), data)
 
-    def test_first_person_blurb_is_rejected(self) -> None:
-        data = AuthorProfileOut(
-            display_name="Martin Keller",
-            blurb=(
-                "Martin Keller has covered the technology industry for "
-                "two decades with a permanently weary eye, and I still "
-                "prefer retro machines over modern ones these days."
-            ),
-        )
-        with self.assertRaises(ModelRetry):
-            validate_author_profile(self._context(), data)
+class ArticleMetadataValidatorTests(unittest.TestCase):
+    _VALID_BLURB = (
+        "Martin Keller has spent more than two decades covering the "
+        "technology industry with a permanently weary eye. His latest "
+        "piece on nvidia blackwell still prefers the honest hum of retro "
+        "machines over shiny new ones."
+    )
 
-    def test_ai_mention_is_rejected(self) -> None:
-        data = AuthorProfileOut(
-            display_name="Martin Keller",
-            blurb=(
-                "Martin Keller is a persona who has covered the "
-                "technology beat for two decades with a permanently "
-                "weary eye for hype cycles and questionable launches."
-            ),
-        )
-        with self.assertRaises(ModelRetry):
-            validate_author_profile(self._context(), data)
-
-    def test_missing_byline_mention_is_rejected(self) -> None:
-        data = AuthorProfileOut(
-            display_name="Martin Keller",
-            blurb=(
-                "The columnist has spent more than two decades covering "
-                "the technology industry with a permanently weary eye "
-                "for hype cycles and vendor promises from chipmakers."
-            ),
-        )
-        with self.assertRaises(ModelRetry):
-            validate_author_profile(self._context(), data)
-
-    def test_verbatim_prompt_copy_is_rejected(self) -> None:
-        data = AuthorProfileOut(
-            display_name="Martin Keller",
-            blurb=(
-                "Over twenty years on the beat, Martin Keller is an "
-                "experienced but disillusioned writer who likes retro "
-                "tech and often rambles about the Commodore 64 era."
-            ),
-        )
-        with self.assertRaises(ModelRetry):
-            validate_author_profile(self._context(), data)
-
-
-class SubtitleValidatorTests(unittest.TestCase):
     def _context(
         self, title: str = "The Silicon Scramble", taken: tuple[str, ...] = ()
     ) -> SubtitleContext:
@@ -254,44 +241,175 @@ class SubtitleValidatorTests(unittest.TestCase):
             title=title,
             topic="nvidia blackwell",
             taken_subtitles=taken,
+            display_name="Martin Keller",
+            author_prompt=(
+                "An experienced but disillusioned writer. Likes retro "
+                "tech and often rambles about the Commodore 64."
+            ),
         )
 
-    def test_valid_subtitle_passes(self) -> None:
-        data = ArticleMetadataOut(
-            subtitle="Export controls meet the GPU arms race"
+    def _data(
+        self,
+        subtitle: str = "Export controls meet the GPU arms race",
+        blurb: str | None = None,
+    ) -> ArticleMetadataOut:
+        return ArticleMetadataOut(
+            subtitle=subtitle,
+            blurb=self._VALID_BLURB if blurb is None else blurb,
         )
-        result = validate_subtitle(self._context(), data)
-        self.assertEqual(result.subtitle, "Export controls meet the GPU arms race")
+
+    def test_valid_metadata_passes(self) -> None:
+        result = validate_article_metadata(self._context(), self._data())
+        self.assertEqual(
+            result.subtitle, "Export controls meet the GPU arms race"
+        )
+        self.assertEqual(result.blurb, self._VALID_BLURB)
 
     def test_too_short_subtitle_is_rejected(self) -> None:
         with self.assertRaises(ModelRetry):
-            validate_subtitle(
-                self._context(), ArticleMetadataOut(subtitle="GPU race")
-            )
+            validate_subtitle(self._context(), self._data(subtitle="GPU race"))
 
     def test_title_repetition_is_rejected(self) -> None:
         with self.assertRaises(ModelRetry):
             validate_subtitle(
                 self._context(),
-                ArticleMetadataOut(subtitle="Silicon Scramble in silicon"),
+                self._data(subtitle="Silicon Scramble in silicon"),
             )
 
-    def test_trailing_punctuation_is_rejected(self) -> None:
+    def test_trailing_subtitle_punctuation_is_rejected(self) -> None:
         with self.assertRaises(ModelRetry):
             validate_subtitle(
                 self._context(),
-                ArticleMetadataOut(
+                self._data(
                     subtitle="Export controls meet the GPU arms race."
                 ),
             )
 
     def test_duplicate_subtitle_is_rejected(self) -> None:
-        context = self._context(taken=("Export controls meet the GPU arms race",))
+        context = self._context(
+            taken=("Export controls meet the GPU arms race",)
+        )
         with self.assertRaises(ModelRetry):
-            validate_subtitle(
-                context,
-                ArticleMetadataOut(
-                    subtitle="Export controls meet the GPU arms race"
+            validate_subtitle(context, self._data())
+
+    def test_html_tags_are_stripped_before_validation(self) -> None:
+        data = ArticleMetadataOut(
+            subtitle="<p>Export controls meet the GPU arms race</p>",
+            blurb=f"<p>{self._VALID_BLURB}</p>",
+        )
+        result = validate_article_metadata(self._context(), data)
+        self.assertEqual(
+            result.subtitle, "Export controls meet the GPU arms race"
+        )
+        self.assertEqual(result.blurb, self._VALID_BLURB)
+        self.assertNotIn("<p>", result.blurb)
+
+    def test_leading_standalone_byline_fragment_is_removed(self) -> None:
+        blurb = (
+            "<p>brunopetrova</p><p>Bruno Petrova has spent more than two "
+            "decades covering high-performance computing. His latest piece "
+            "on nvidia blackwell examines the architectures behind modern "
+            "data centers.</p>"
+        )
+        cleaned = clean_author_blurb(blurb, "Bruno Petrova")
+        self.assertNotIn("brunopetrova", cleaned.casefold())
+        self.assertTrue(cleaned.startswith("Bruno Petrova"))
+
+        sample = (
+            "<p> brunopetrova </p><p> With a deep understanding of "
+            "high-performance computing architectures, Bruno Petrova "
+            "dissects the implications of NVIDIA's Blackwell GPU "
+            "architecture on global data processing landscapes.</p>"
+        )
+        cleaned = clean_author_blurb(sample, "Bruno Petrova")
+        self.assertNotIn("<p>", cleaned)
+        self.assertFalse(cleaned.casefold().startswith("brunopetrova"))
+        self.assertTrue(cleaned.startswith("With a deep understanding"))
+
+    def test_strip_html_tags_preserves_paragraphs(self) -> None:
+        self.assertEqual(
+            strip_html_tags("<p>Hello</p><p>World &amp; friends</p>"),
+            "Hello\n\nWorld & friends",
+        )
+        self.assertEqual(
+            strip_html_tags("if x < y and y > z"),
+            "if x < y and y > z",
+        )
+
+    def test_blurb_word_count_is_enforced(self) -> None:
+        with self.assertRaises(ModelRetry):
+            validate_article_metadata(
+                self._context(),
+                self._data(blurb="Martin Keller writes things."),
+            )
+
+    def test_first_person_blurb_is_rejected(self) -> None:
+        with self.assertRaises(ModelRetry):
+            validate_article_metadata(
+                self._context(),
+                self._data(
+                    blurb=(
+                        "Martin Keller has covered the technology industry "
+                        "for two decades with a permanently weary eye, and "
+                        "I still prefer retro machines over modern ones "
+                        "when covering nvidia blackwell."
+                    )
+                ),
+            )
+
+    def test_ai_mention_is_rejected(self) -> None:
+        with self.assertRaises(ModelRetry):
+            validate_article_metadata(
+                self._context(),
+                self._data(
+                    blurb=(
+                        "Martin Keller is a persona who has covered the "
+                        "technology beat for two decades with a permanently "
+                        "weary eye for hype cycles, questionable launches "
+                        "and nvidia blackwell."
+                    )
+                ),
+            )
+
+    def test_missing_byline_mention_is_rejected(self) -> None:
+        with self.assertRaises(ModelRetry):
+            validate_article_metadata(
+                self._context(),
+                self._data(
+                    blurb=(
+                        "The columnist has spent more than two decades "
+                        "covering the technology industry with a "
+                        "permanently weary eye for hype cycles, vendor "
+                        "promises and nvidia blackwell."
+                    )
+                ),
+            )
+
+    def test_verbatim_prompt_copy_is_rejected(self) -> None:
+        with self.assertRaises(ModelRetry):
+            validate_article_metadata(
+                self._context(),
+                self._data(
+                    blurb=(
+                        "Over twenty years on the beat, Martin Keller is an "
+                        "experienced but disillusioned writer likes retro "
+                        "tech and often rambles about nvidia blackwell."
+                    )
+                ),
+            )
+
+    def test_blurb_must_connect_to_the_article(self) -> None:
+        with self.assertRaises(ModelRetry):
+            validate_article_metadata(
+                self._context(),
+                self._data(
+                    blurb=(
+                        "Martin Keller has spent more than two decades "
+                        "covering the technology industry with a permanently "
+                        "weary eye. He still prefers the honest hum of old "
+                        "machines over shiny new ones and distrusts every "
+                        "launch event."
+                    )
                 ),
             )
 

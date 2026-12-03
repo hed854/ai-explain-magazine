@@ -6,46 +6,73 @@ This module owns everything that does not need a language model:
   paragraph out of a finished draft. The lead is a *copy*: the article
   keeps its opening paragraph.
 - ``fallback_display_name`` / ``fallback_blurb`` / ``fallback_subtitle``
-  build stable metadata without any model call, so enrichment can never
-  fail an issue.
+  build metadata without any model call, so enrichment can never fail an
+  issue.
 - The ``*Context`` dataclasses carry the information the PydanticAI
   output validators need (taken names, title words, ...).
-- ``validate_author_profile`` and ``validate_subtitle`` enforce the
-  editorial constraints and raise :class:`~pydantic_ai.ModelRetry` so the
-  model fixes itself instead of delegating to tools.
+- ``validate_author_profile`` validates the stable byline name.
+  ``validate_article_metadata`` validates the per-article subtitle and
+  author blurb, raising :class:`~pydantic_ai.ModelRetry` so the model fixes
+  itself instead of delegating to tools.
 """
 
 from __future__ import annotations
 
 import hashlib
+import html
 import re
 from dataclasses import dataclass
+from pathlib import Path
 
 from pydantic_ai import ModelRetry
 
 from .schemas import ArticleMetadataOut, AuthorProfileOut
 
-_FIRST_NAMES = (
+_MALE_FIRST_NAMES = (
     "Martin",
-    "Elena",
     "Victor",
-    "Nora",
     "Felix",
-    "Clara",
     "Oscar",
-    "Iris",
     "Hugo",
-    "Marta",
     "Leo",
-    "Sylvia",
     "Bruno",
-    "Vera",
     "Damien",
-    "Odile",
     "Casper",
-    "Renata",
     "Emile",
+    "Paul",
+    "Jules",
+)
+_FEMALE_FIRST_NAMES = (
+    "Elena",
+    "Nora",
+    "Clara",
+    "Iris",
+    "Marta",
+    "Sylvia",
+    "Vera",
+    "Odile",
+    "Renata",
     "Pauline",
+    "Camille",
+    "Louise",
+)
+_MALE_NAME_HINTS = frozenset(
+    name.casefold()
+    for name in _MALE_FIRST_NAMES
+    + (
+        "Zane", "Ezra", "Benedict", "Graeme", "Gregory", "Jared",
+        "James", "John", "Michael", "David", "Daniel", "Thomas",
+        "Charles", "Joseph", "Andrew", "Peter", "Samuel", "Adam",
+    )
+)
+_FEMALE_NAME_HINTS = frozenset(
+    name.casefold()
+    for name in _FEMALE_FIRST_NAMES
+    + (
+        "Alice", "Anna", "Charlotte", "Emily", "Grace", "Hannah",
+        "Isabella", "Julia", "Laura", "Mary", "Olivia", "Sophia",
+        "Victoria", "Maya", "Nina", "Rose",
+    )
 )
 _LAST_NAMES = (
     "Keller",
@@ -90,6 +117,12 @@ _NAME_PATTERN = re.compile(
 _PERSON_PATTERN = re.compile(
     r"\b(i|me|my|mine|we|us|our|ours|you|your|yours)\b", re.IGNORECASE
 )
+_MALE_PRONOUN_PATTERN = re.compile(
+    r"\b(he|him|his|himself)\b", re.IGNORECASE
+)
+_FEMALE_PRONOUN_PATTERN = re.compile(
+    r"\b(she|her|hers|herself)\b", re.IGNORECASE
+)
 _FORBIDDEN_WORDS_PATTERN = re.compile(
     r"\b(ai|llm|language model|prompt|persona)\b", re.IGNORECASE
 )
@@ -107,11 +140,13 @@ class AuthorContext:
 
 @dataclass(frozen=True)
 class SubtitleContext:
-    """Information the subtitle validators need."""
+    """Information the per-article metadata validators need."""
 
     title: str
     topic: str
     taken_subtitles: tuple[str, ...] = ()
+    display_name: str = ""
+    author_prompt: str = ""
 
 
 # -- extraction ------------------------------------------------------------
@@ -213,14 +248,91 @@ def extract_lead(draft: str) -> str:
     return ""
 
 
+# -- text sanitizing --------------------------------------------------------
+
+_HTML_BREAK_PATTERN = re.compile(r"(?i)<br\s*/?>")
+_HTML_BLOCK_END_PATTERN = re.compile(
+    r"(?i)</(?:p|div|li|h[1-6]|blockquote|tr|ul|ol)\s*>"
+)
+_HTML_TAG_PATTERN = re.compile(
+    r"(?i)</?(?:p|div|span|br|hr|strong|b|em|i|u|ul|ol|li|h[1-6]|"
+    r"blockquote|pre|code|table|thead|tbody|tr|th|td|a|img|figure|"
+    r"figcaption|small|sup|sub|section|article|header|footer|nav|"
+    r"aside|dl|dt|dd)\b[^>]*>"
+)
+_HTML_CODE_FENCE_PATTERN = re.compile(r"(```.*?```)", re.DOTALL)
+
+
+def strip_html_tags(text: str) -> str:
+    """Remove HTML markup while preserving paragraph breaks and entities."""
+    if not text:
+        return ""
+    text = _HTML_BREAK_PATTERN.sub("\n", text)
+    text = _HTML_BLOCK_END_PATTERN.sub("\n\n", text)
+    text = _HTML_TAG_PATTERN.sub("", text)
+    text = html.unescape(text).replace("\xa0", " ")
+    text = re.sub(r"[ \t]+\n", "\n", text)
+    text = re.sub(r"[ \t]{2,}", " ", text)
+    text = re.sub(r"\n{3,}", "\n\n", text)
+    return text.strip()
+
+
+def strip_html_tags_outside_code(text: str) -> str:
+    """Strip HTML tags from Markdown while leaving fenced code untouched."""
+    parts = _HTML_CODE_FENCE_PATTERN.split(text)
+    return "".join(
+        part if part.startswith("```") else strip_html_tags(part)
+        for part in parts
+    )
+
+
+def clean_author_blurb(blurb: str, display_name: str) -> str:
+    """Return a clean blurb, dropping a leading standalone byline fragment."""
+    cleaned = strip_html_tags(blurb)
+    clean_name = strip_html_tags(display_name)
+    if not cleaned:
+        return ""
+
+    paragraphs = [
+        paragraph.strip()
+        for paragraph in re.split(r"\n\s*\n", cleaned)
+        if paragraph.strip()
+    ]
+    if len(paragraphs) > 1:
+        normalized_name = re.sub(
+            r"[^a-z0-9]+", "", clean_name.casefold()
+        )
+        normalized_first = re.sub(
+            r"[^a-z0-9]+", "", paragraphs[0].casefold()
+        )
+        if normalized_name and normalized_first == normalized_name:
+            paragraphs = paragraphs[1:]
+    return "\n\n".join(paragraphs).strip()
+
+
 # -- validators -------------------------------------------------------------
+
+
+_STOPWORDS = frozenset(
+    {
+        "the", "and", "for", "with", "that", "this", "from", "have", "has",
+        "are", "was", "were", "but", "not", "you", "your", "his", "her",
+        "their", "its", "our", "all", "one", "two", "new", "old", "more",
+        "than", "over", "into", "about", "after", "before", "when", "where",
+        "while", "they", "them", "there", "here", "what", "which", "who",
+        "how", "why", "can", "will", "would", "could", "should", "may",
+        "might", "must", "been", "being", "does", "did", "doing", "a", "an",
+        "of", "to", "in", "on", "at", "by", "as", "is", "it", "be", "or",
+        "if", "so", "we", "us", "my", "me", "i", "still", "every",
+    }
+)
 
 
 def _tokens(text: str) -> set[str]:
     return {
         token
         for token in re.findall(r"[a-z0-9]+", text.lower())
-        if len(token) > 2
+        if len(token) > 2 and token not in _STOPWORDS
     }
 
 
@@ -232,9 +344,8 @@ def _ngrams(text: str, size: int = 8) -> set[tuple[str, ...]]:
 def validate_author_profile(
     context: AuthorContext, data: AuthorProfileOut
 ) -> AuthorProfileOut:
-    """Validate the generated byline; raise ModelRetry on violation."""
-    display_name = " ".join(data.display_name.split())
-    blurb = " ".join(data.blurb.split())
+    """Validate the stable byline name; raise ModelRetry on violation."""
+    display_name = " ".join(strip_html_tags(data.display_name).split())
     lowered = display_name.casefold()
 
     if not _NAME_PATTERN.match(display_name):
@@ -256,39 +367,14 @@ def validate_author_profile(
             "That name is already used by another columnist; invent a "
             "different one."
         )
-
-    words = len(blurb.split())
-    if not 25 <= words <= 50:
-        raise ModelRetry(
-            f"The bio must be 25-50 words (got {words})."
-        )
-    if _PERSON_PATTERN.search(blurb):
-        raise ModelRetry(
-            "The bio must be written in the third person; remove "
-            "first- and second-person pronouns."
-        )
-    if _FORBIDDEN_WORDS_PATTERN.search(blurb):
-        raise ModelRetry(
-            "The bio must not mention AI, language models, prompts or "
-            "personas."
-        )
-    if display_name.casefold() not in blurb.casefold():
-        raise ModelRetry(
-            "The bio must naturally mention the byline name."
-        )
-    if _ngrams(blurb) & _ngrams(context.author_prompt):
-        raise ModelRetry(
-            "The bio copies the persona description verbatim; rewrite it "
-            "in your own words."
-        )
-    return AuthorProfileOut(display_name=display_name, blurb=blurb)
+    return AuthorProfileOut(display_name=display_name)
 
 
 def validate_subtitle(
     context: SubtitleContext, data: ArticleMetadataOut
 ) -> ArticleMetadataOut:
     """Validate the generated subtitle; raise ModelRetry on violation."""
-    subtitle = " ".join(data.subtitle.split())
+    subtitle = " ".join(strip_html_tags(data.subtitle).split())
     words = len(subtitle.split())
     if not 5 <= words <= 12:
         raise ModelRetry(
@@ -310,7 +396,61 @@ def validate_subtitle(
         raise ModelRetry(
             "Another article in this issue already uses this subtitle."
         )
-    return ArticleMetadataOut(subtitle=subtitle)
+    return ArticleMetadataOut(subtitle=subtitle, blurb=data.blurb)
+
+
+def _validate_blurb(context: SubtitleContext, blurb: str) -> str:
+    """Validate the per-article author bio; raise ModelRetry on violation."""
+    blurb = " ".join(blurb.split())
+    display_name = strip_html_tags(context.display_name).strip()
+    if not display_name:
+        raise ModelRetry(
+            "The author byline is missing; cannot validate the bio."
+        )
+
+    words = len(blurb.split())
+    if not 25 <= words <= 50:
+        raise ModelRetry(f"The bio must be 25-50 words (got {words}).")
+    if _PERSON_PATTERN.search(blurb):
+        raise ModelRetry(
+            "The bio must be written in the third person; remove "
+            "first- and second-person pronouns."
+        )
+    if _FORBIDDEN_WORDS_PATTERN.search(blurb):
+        raise ModelRetry(
+            "The bio must not mention AI, language models, prompts or "
+            "personas."
+        )
+    if display_name.casefold() not in blurb.casefold():
+        raise ModelRetry(
+            "The bio must naturally mention the byline name."
+        )
+    if context.author_prompt and (
+        _ngrams(blurb) & _ngrams(context.author_prompt)
+    ):
+        raise ModelRetry(
+            "The bio copies the persona description verbatim; rewrite it "
+            "in your own words."
+        )
+    if not (_tokens(blurb) & (_tokens(context.title) | _tokens(context.topic))):
+        raise ModelRetry(
+            "The bio must connect to this article; mention a word from "
+            "the article title or topic."
+        )
+    return blurb
+
+
+def validate_article_metadata(
+    context: SubtitleContext, data: ArticleMetadataOut
+) -> ArticleMetadataOut:
+    """Validate the per-article subtitle and author blurb."""
+    cleaned = ArticleMetadataOut(
+        subtitle=strip_html_tags(data.subtitle),
+        blurb=clean_author_blurb(data.blurb, context.display_name),
+    )
+    subtitle = validate_subtitle(context, cleaned).subtitle
+    blurb = _validate_blurb(context, cleaned.blurb)
+    return ArticleMetadataOut(subtitle=subtitle, blurb=blurb)
 
 
 # -- deterministic fallbacks ------------------------------------------------
@@ -321,21 +461,52 @@ def prompt_hash(text: str) -> str:
     return hashlib.sha256(text.strip().encode("utf-8")).hexdigest()
 
 
+def fallback_sex(name: str, persona: str = "") -> str:
+    """Infer a sex from a name or persona, deterministically as a last resort."""
+    if persona:
+        male = bool(_MALE_PRONOUN_PATTERN.search(persona))
+        female = bool(_FEMALE_PRONOUN_PATTERN.search(persona))
+        if male and not female:
+            return "male"
+        if female and not male:
+            return "female"
+    first_name = name.split()[0].casefold() if name else ""
+    if first_name in _MALE_NAME_HINTS:
+        return "male"
+    if first_name in _FEMALE_NAME_HINTS:
+        return "female"
+    digest = hashlib.sha256(name.casefold().encode("utf-8")).digest()
+    return "male" if digest[0] % 2 == 0 else "female"
+
+
 def fallback_display_name(
-    author_key: str, taken: frozenset[str] = frozenset()
+    author_key: str,
+    taken: frozenset[str] = frozenset(),
+    sex: str = "",
 ) -> str:
     """Deterministically invent a unique byline name from the author key."""
     digest = hashlib.sha256(author_key.encode("utf-8")).digest()
+    if sex not in {"male", "female"}:
+        sex = "male" if digest[2] % 2 == 0 else "female"
+    first_names = (
+        _MALE_FIRST_NAMES if sex == "male" else _FEMALE_FIRST_NAMES
+    )
     name = ""
     lowered = {value.casefold() for value in taken}
-    for attempt in range(len(_FIRST_NAMES)):
+    for attempt in range(len(first_names)):
         name = (
-            f"{_FIRST_NAMES[(digest[0] + attempt) % len(_FIRST_NAMES)]} "
+            f"{first_names[(digest[0] + attempt) % len(first_names)]} "
             f"{_LAST_NAMES[(digest[1] + attempt) % len(_LAST_NAMES)]}"
         )
         if name.casefold() not in lowered:
             return name
     return name
+
+
+def portrait_path(authors_dir: Path, author_key: str, sex: str) -> Path:
+    """Return the portrait path for an author and an inferred sex."""
+    suffix = "01" if sex == "male" else "02"
+    return Path(authors_dir) / f"{author_key}-{suffix}.png"
 
 
 def _first_clause(text: str) -> str:
@@ -352,9 +523,12 @@ def _first_clause(text: str) -> str:
 
 
 def fallback_blurb(
-    author_key: str, author_prompt: str, display_name: str
+    author_key: str,
+    author_prompt: str,
+    display_name: str,
+    topic: str = "",
 ) -> str:
-    """Deterministically build a short third-person bio from the prompt."""
+    """Deterministically build a third-person bio for one article."""
     clause = _first_clause(author_prompt)
     blurb = f"{display_name} is {clause}."
     words = len(blurb.split())
@@ -364,6 +538,12 @@ def fallback_blurb(
             "are known for breaking complex subjects down into plain, "
             "memorable language."
         )
+    cleaned_topic = topic.strip().rstrip(".")
+    if cleaned_topic:
+        blurb = f"{blurb} This article examines {cleaned_topic}."
+    words = blurb.split()
+    if len(words) > 50:
+        blurb = " ".join(words[:50]).rstrip(".,;:") + "."
     return " ".join(blurb.split())
 
 

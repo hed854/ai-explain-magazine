@@ -10,17 +10,19 @@ from aem.agents import (
     MapperNotAgent,
     MetadataAgent,
     NotAgent,
+    _clean_markdown,
     _model_settings,
     concatenate_articles,
 )
 from aem.config import Settings
-from aem.db import Database
+from aem.db import Database, utc_now
 from aem.models import (
     ArticleMetadata,
     ArticleSourceView,
     ArticleTask,
     AssemblyRequest,
     Author,
+    AuthorProfile,
     Format,
     GeneratedArticle,
     MetadataRequest,
@@ -155,12 +157,19 @@ class MetadataAgentTests(unittest.IsolatedAsyncioTestCase):
             metadata.author_display_name, r"^[A-Z][a-z'’-]+ [A-Z][a-z'’-]+$"
         )
         self.assertIn(metadata.author_display_name, metadata.author_blurb)
+        self.assertIn("Topic", metadata.author_blurb)
         self.assertNotIn("it-teacher", metadata.author_blurb.casefold())
         self.assertNotIn("it-teacher", metadata.author_display_name.casefold())
         self.assertEqual(metadata.subtitle, "A closer look at Topic")
+        self.assertRegex(
+            metadata.author_portrait,
+            r"it-teacher-0[12]\.png$",
+        )
         self.assertNotEqual(metadata, ArticleMetadata())
 
-    async def test_same_author_gets_the_same_stable_byline(self) -> None:
+    async def test_same_author_keeps_byline_but_blurb_is_article_specific(
+        self,
+    ) -> None:
         agent = MetadataAgent()
 
         first = await agent.run(self._request())
@@ -176,8 +185,12 @@ class MetadataAgentTests(unittest.IsolatedAsyncioTestCase):
             first.output.author_display_name,
             second.output.author_display_name,
         )
-        self.assertEqual(
+        self.assertNotEqual(
             first.output.author_blurb, second.output.author_blurb
+        )
+        self.assertIn("Other topic", second.output.author_blurb)
+        self.assertEqual(
+            first.output.author_portrait, second.output.author_portrait
         )
 
     async def test_bylines_are_unique_across_authors(self) -> None:
@@ -210,8 +223,13 @@ class MetadataAgentTests(unittest.IsolatedAsyncioTestCase):
                     stored.display_name,
                     first.output.author_display_name,
                 )
+                self.assertEqual(stored.blurb, "")
+                self.assertIn(stored.sex, {"male", "female"})
+                self.assertRegex(
+                    stored.portrait, r"it-teacher-0[12]\.png$"
+                )
                 self.assertEqual(
-                    stored.blurb, first.output.author_blurb
+                    stored.portrait, first.output.author_portrait
                 )
 
                 reloaded = MetadataAgent(db=db)
@@ -225,6 +243,37 @@ class MetadataAgentTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(
                     second.output.author_display_name,
                     first.output.author_display_name,
+                )
+                self.assertNotEqual(
+                    second.output.author_blurb,
+                    first.output.author_blurb,
+                )
+            finally:
+                db.close()
+
+    async def test_legacy_profile_gets_sex_and_portrait(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            db = Database(Path(temporary) / "aem.db")
+            try:
+                db.upsert_author_profile(
+                    AuthorProfile(
+                        author_key="it-teacher",
+                        display_name="Martin Keller",
+                        blurb="",
+                        prompt_hash="legacy",
+                        model="fallback",
+                        created_at=utc_now(),
+                    )
+                )
+                result = await MetadataAgent(db=db).run(self._request())
+                stored = db.get_author_profile("it-teacher")
+                self.assertIsNotNone(stored)
+                self.assertEqual(stored.sex, "male")
+                self.assertTrue(
+                    stored.portrait.endswith("it-teacher-01.png")
+                )
+                self.assertEqual(
+                    result.output.author_portrait, stored.portrait
                 )
             finally:
                 db.close()
@@ -301,6 +350,74 @@ class ReducerBylineTests(unittest.IsolatedAsyncioTestCase):
         )
 
         self.assertNotIn("An unused subtitle", result.output)
+
+    async def test_portrait_uses_issue_relative_path(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            issue_dir = root / "data" / "library" / "mag" / "001"
+            portrait = root / "data" / "authors" / "detective-01.png"
+            metadata = ArticleMetadata(
+                title="First",
+                author_display_name="Martin Keller",
+                author_blurb=(
+                    "Martin Keller is a veteran technology writer."
+                ),
+                author_portrait=str(portrait),
+            )
+            article = GeneratedArticle(
+                position=1,
+                topic="First",
+                author_name="detective",
+                format_name="deep-dive",
+                markdown="## First\n\nBody one.",
+                metadata=metadata,
+            )
+            request = AssemblyRequest(
+                magazine_name="Test Magazine",
+                magazine_prompt="editorial line",
+                issue_number=7,
+                issue_title="The Issue",
+                articles=(article,),
+                issue_directory=issue_dir,
+            )
+
+            result = await NotAgent(concatenate_articles).run(request)
+
+            self.assertIn(
+                "![Portrait of Martin Keller]"
+                "(<../../../authors/detective-01.png>)",
+                result.output,
+            )
+            self.assertIn("*By Martin Keller*", result.output)
+
+    async def test_html_is_stripped_when_rendering_metadata(self) -> None:
+        metadata = ArticleMetadata(
+            title="First",
+            author_display_name="Bruno Petrova",
+            author_blurb=(
+                "<p>brunopetrova</p><p>Bruno Petrova has spent more than "
+                "two decades covering high-performance computing.</p>"
+            ),
+        )
+        article = GeneratedArticle(
+            position=1,
+            topic="First",
+            author_name="it-teacher",
+            format_name="deep-dive",
+            markdown="## First\n\nBody one.",
+            metadata=metadata,
+        )
+
+        result = await NotAgent(concatenate_articles).run(
+            self._request(article)
+        )
+
+        self.assertNotIn("<p>", result.output)
+        self.assertNotIn("brunopetrova", result.output.casefold())
+        self.assertIn("*By Bruno Petrova*", result.output)
+        self.assertIn(
+            "Bruno Petrova has spent more than two decades", result.output
+        )
 
     async def test_articles_without_metadata_are_unchanged(self) -> None:
         article = GeneratedArticle(
@@ -381,6 +498,17 @@ class MapperNotAgentTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertIn("3 articles", str(raised.exception))
         self.assertIn("only 2 format prompt(s)", str(raised.exception))
+
+
+class MarkdownCleaningTests(unittest.TestCase):
+    def test_html_tags_are_removed_outside_code_fences(self) -> None:
+        cleaned = _clean_markdown(
+            "<p>First</p><p>Second &amp; more</p>\n\n"
+            "```html\n<p>keep me</p>\n```"
+        )
+        self.assertNotIn("<p>First</p>", cleaned)
+        self.assertIn("First\n\nSecond & more", cleaned)
+        self.assertIn("<p>keep me</p>", cleaned)
 
 
 if __name__ == "__main__":

@@ -46,10 +46,10 @@ class DatabaseTests(unittest.TestCase):
         )
 
     def test_migration_is_applied_once(self) -> None:
-        self.assertEqual(self.db.schema_version, 2)
+        self.assertEqual(self.db.schema_version, 3)
         self.db.close()
         self.db = Database(self.root / "aem.db")
-        self.assertEqual(self.db.schema_version, 2)
+        self.assertEqual(self.db.schema_version, 3)
 
     def test_magazine_roundtrip_and_case_insensitive_lookup(self) -> None:
         magazine = self._magazine()
@@ -147,6 +147,8 @@ class DatabaseTests(unittest.TestCase):
             prompt_hash="hash",
             model="ibm/granite-4-h-tiny",
             created_at=utc_now(),
+            sex="male",
+            portrait="data/authors/it-teacher-01.png",
         )
 
     def test_author_profile_roundtrip_and_upsert(self) -> None:
@@ -179,6 +181,7 @@ class DatabaseTests(unittest.TestCase):
             lead="The opening paragraph explains the idea.",
             author_display_name="Martin Keller",
             author_blurb="Martin Keller writes about technology.",
+            author_portrait="data/authors/it-teacher-01.png",
         )
 
         self.assertIsNone(self.db.get_article_metadata(article_id))

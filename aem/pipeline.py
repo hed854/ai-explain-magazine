@@ -357,6 +357,7 @@ class MagazinePipeline:
                     issue_number=issue.number,
                     issue_title=plan.title,
                     articles=tuple(generated),
+                    issue_directory=issue.directory,
                 )
             )
             assembled = reducer_result.output

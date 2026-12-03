@@ -11,8 +11,10 @@ Deterministic steps use :class:`NotAgent`; LLM-backed steps use
 from __future__ import annotations
 
 import logging
+import os
 import random
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from pathlib import Path
 from typing import Any, Callable, Generic, Protocol, TypeVar
 from urllib.parse import urlsplit
 
@@ -29,12 +31,17 @@ from .metadata import (
     SubtitleContext,
     extract_lead,
     extract_title,
+    clean_author_blurb,
     fallback_blurb,
     fallback_display_name,
+    fallback_sex,
     fallback_subtitle,
+    portrait_path,
     prompt_hash,
+    strip_html_tags,
+    strip_html_tags_outside_code,
+    validate_article_metadata,
     validate_author_profile,
-    validate_subtitle,
 )
 from .models import (
     ArticleMetadata,
@@ -49,10 +56,17 @@ from .models import (
 from .prompts import (
     INTERVIEWER_INSTRUCTIONS,
     PROFILE_INSTRUCTIONS,
+    SEX_INSTRUCTIONS,
     SUBTITLE_INSTRUCTIONS,
     WRITER_INSTRUCTIONS,
 )
-from .schemas import ArticleMetadataOut, AuthorProfileOut, MagazinePlan, PlannedArticle
+from .schemas import (
+    ArticleMetadataOut,
+    AuthorProfileOut,
+    MagazinePlan,
+    PlannedArticle,
+    SexOut,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -124,7 +138,7 @@ def _clean_markdown(text: str) -> str:
     if len(lines) >= 3 and lines[0].strip() in {"```", "```markdown", "```md"}:
         if lines[-1].strip() == "```":
             cleaned = "\n".join(lines[1:-1]).strip()
-    return cleaned
+    return strip_html_tags_outside_code(cleaned)
 
 
 def _identity(value: OutputT) -> OutputT:
@@ -278,14 +292,17 @@ Columnist persona (internal key, not a byline): {author_key}
 Persona description:
 {author_prompt}
 
-Invent the byline name and write the bio.
+Invent the stable byline name for this columnist.
 """
 
-_SUBTITLE_PROMPT_TEMPLATE = """\
+_ARTICLE_METADATA_PROMPT_TEMPLATE = """\
 Article title: {title}
 Article topic: {topic}
+Author byline: {display_name}
+Author persona:
+{author_prompt}
 
-Write the subtitle for this article.
+Write the subtitle and the author bio for this article.
 """
 
 
@@ -295,14 +312,15 @@ class MetadataAgent:
     - ``title`` and ``lead`` are extracted deterministically from the
       finished draft. The lead is a copy of the opening paragraph; the
       article keeps it.
-    - The author byline (a fake, stable display name plus a short bio) is
-      generated once per author voice. Profiles are cached in memory and,
-      when a database is provided, persisted so the name stays stable
-      across issues.
-    - The subtitle is generated per article, validated, stored, and
-      deliberately never rendered yet (future table of contents).
+    - The author byline is a fake, stable display name generated once per
+      author voice. Profiles are cached in memory and, when a database is
+      provided, persisted so the name stays stable across issues.
+    - The subtitle and author bio are generated per article, validated,
+      and stored. The bio is article-specific, not fixed per author.
+    - The subtitle is deliberately never rendered yet (future table of
+      contents); the bio is rendered by the reducer.
 
-    When ``settings`` is given, the byline and subtitle come from the
+    When ``settings`` is given, the byline, subtitle and bio come from the
     metadata model (``AEM_METADATA_MODEL``, Granite by default) using
     LM Studio's native JSON-schema structured output with PydanticAI
     output validators instead of function tools. Without settings,
@@ -318,6 +336,9 @@ class MetadataAgent:
         db: Database | None = None,
     ):
         self._db = db
+        self._authors_dir = (
+            settings.authors_dir if settings is not None else Path("data/authors")
+        )
         self._model_name = (
             settings.metadata_model if settings is not None else "fallback"
         )
@@ -329,7 +350,8 @@ class MetadataAgent:
                 self._profiles[profile.author_key] = profile
                 self._taken_names.add(profile.display_name.casefold())
         self._profile_agent = None
-        self._subtitle_agent = None
+        self._sex_agent = None
+        self._article_metadata_agent = None
         if settings is None:
             return
         model = _build_model(settings, settings.metadata_model)
@@ -350,21 +372,30 @@ class MetadataAgent:
         ) -> AuthorProfileOut:
             return validate_author_profile(ctx.deps, data)
 
-        self._subtitle_agent = PydanticAIAgent(
+        self._sex_agent = PydanticAIAgent(
+            model=model,
+            output_type=NativeOutput(SexOut),
+            instructions=SEX_INSTRUCTIONS,
+            retries=2,
+            model_settings=model_settings,
+            name="metadata-sex",
+        )
+
+        self._article_metadata_agent = PydanticAIAgent(
             model=model,
             output_type=NativeOutput(ArticleMetadataOut),
             deps_type=SubtitleContext,
             instructions=SUBTITLE_INSTRUCTIONS,
             retries=2,
             model_settings=model_settings,
-            name="metadata-subtitle",
+            name="metadata-article",
         )
 
-        @self._subtitle_agent.output_validator
-        async def _check_subtitle(
+        @self._article_metadata_agent.output_validator
+        async def _check_article_metadata(
             ctx: RunContext[SubtitleContext], data: ArticleMetadataOut
         ) -> ArticleMetadataOut:
-            return validate_subtitle(ctx.deps, data)
+            return validate_article_metadata(ctx.deps, data)
 
     async def run(
         self, request: MetadataRequest
@@ -373,14 +404,17 @@ class MetadataAgent:
         title = extract_title(draft)
         lead = extract_lead(draft)
         profile = await self._author_profile(request.task)
-        subtitle = await self._subtitle(request.task, title)
+        article_metadata = await self._article_metadata(
+            request.task, title, profile.display_name
+        )
         return AgentResult(
             output=ArticleMetadata(
                 title=title,
-                subtitle=subtitle,
+                subtitle=article_metadata.subtitle,
                 lead=lead,
                 author_display_name=profile.display_name,
-                author_blurb=profile.blurb,
+                author_blurb=article_metadata.blurb,
+                author_portrait=profile.portrait,
             )
         )
 
@@ -391,7 +425,7 @@ class MetadataAgent:
         author_key = task.author_name
         cached = self._profiles.get(author_key)
         if cached is not None:
-            return cached
+            return await self._ensure_portrait(cached, task.author_prompt)
 
         stored = (
             self._db.get_author_profile(author_key) if self._db else None
@@ -403,12 +437,12 @@ class MetadataAgent:
                     "generated; keeping the stored profile for stability.",
                     author_key,
                 )
-            self._profiles[author_key] = stored
-            self._taken_names.add(stored.display_name.casefold())
-            return stored
+            profile = await self._ensure_portrait(stored, task.author_prompt)
+            self._profiles[author_key] = profile
+            self._taken_names.add(profile.display_name.casefold())
+            return profile
 
         display_name = ""
-        blurb = ""
         if self._profile_agent is not None:
             prompt = _PROFILE_PROMPT_TEMPLATE.format(
                 author_key=author_key,
@@ -426,7 +460,6 @@ class MetadataAgent:
                     ),
                 )
                 display_name = result.output.display_name.strip()
-                blurb = result.output.blurb.strip()
             except Exception as exc:  # enrichment must not fail an issue
                 logger.warning(
                     "Metadata agent could not generate a byline for %r "
@@ -438,22 +471,23 @@ class MetadataAgent:
             not display_name
             or display_name.casefold() in self._taken_names
         ):
+            sex = fallback_sex(author_key, task.author_prompt)
             display_name = fallback_display_name(
-                author_key, frozenset(self._taken_names)
+                author_key, frozenset(self._taken_names), sex
             )
-            blurb = ""
-        if not blurb:
-            blurb = fallback_blurb(
-                author_key, task.author_prompt, display_name
-            )
+        else:
+            sex = await self._infer_sex(display_name, task.author_prompt)
+        portrait = str(portrait_path(self._authors_dir, author_key, sex))
 
         profile = AuthorProfile(
             author_key=author_key,
             display_name=display_name,
-            blurb=blurb,
+            blurb="",
             prompt_hash=prompt_hash(task.author_prompt),
             model=self._model_name,
             created_at=utc_now(),
+            sex=sex,
+            portrait=portrait,
         )
         self._profiles[author_key] = profile
         self._taken_names.add(display_name.casefold())
@@ -467,55 +501,158 @@ class MetadataAgent:
                     exc,
                 )
         logger.info(
-            "Author byline for %r: %s", author_key, display_name
+            "Author byline for %r: %s (%s, %s)",
+            author_key,
+            display_name,
+            sex,
+            portrait,
         )
         return profile
 
-    async def _subtitle(self, task: ArticleTask, title: str) -> str:
-        """Generate (or fall back to) the article subtitle."""
+    async def _ensure_portrait(
+        self, profile: AuthorProfile, persona: str = ""
+    ) -> AuthorProfile:
+        """Backfill sex/portrait for profiles created before portraits."""
+        if (
+            profile.portrait
+            and profile.sex in {"male", "female"}
+        ):
+            return profile
+        sex = (
+            profile.sex
+            if profile.sex in {"male", "female"}
+            else await self._infer_sex(profile.display_name, persona)
+        )
+        portrait = str(
+            portrait_path(self._authors_dir, profile.author_key, sex)
+        )
+        updated = replace(profile, sex=sex, portrait=portrait)
+        self._profiles[profile.author_key] = updated
+        if self._db is not None:
+            try:
+                self._db.upsert_author_profile(updated)
+            except Exception as exc:  # enrichment must not fail an issue
+                logger.warning(
+                    "Could not persist the portrait for %r (%s).",
+                    profile.author_key,
+                    exc,
+                )
+        logger.info(
+            "Author portrait for %r: %s (%s)",
+            profile.author_key,
+            portrait,
+            sex,
+        )
+        return updated
+
+    async def _infer_sex(self, display_name: str, persona: str = "") -> str:
+        """Infer the sex implied by a byline name, with a deterministic fallback."""
+        if self._sex_agent is not None:
+            try:
+                result = await self._sex_agent.run(
+                    f"Byline name: {display_name}\n"
+                    "What sex does this name imply?"
+                )
+                sex = result.output.sex.strip().casefold()
+                if sex in {"male", "female"}:
+                    logger.info(
+                        "Author sex for %r: %s", display_name, sex
+                    )
+                    return sex
+            except Exception as exc:  # enrichment must not fail an issue
+                logger.warning(
+                    "Metadata agent could not infer sex for %r (%s); "
+                    "using the deterministic fallback.",
+                    display_name,
+                    exc,
+                )
+        sex = fallback_sex(display_name, persona)
+        logger.info(
+            "Author sex for %r: %s (fallback)", display_name, sex
+        )
+        return sex
+
+    async def _article_metadata(
+        self, task: ArticleTask, title: str, display_name: str
+    ) -> ArticleMetadataOut:
+        """Generate (or fall back to) the per-article subtitle and bio."""
         subtitle = ""
-        if self._subtitle_agent is not None:
-            prompt = _SUBTITLE_PROMPT_TEMPLATE.format(
+        blurb = ""
+        if self._article_metadata_agent is not None:
+            prompt = _ARTICLE_METADATA_PROMPT_TEMPLATE.format(
                 title=title or "(untitled)",
                 topic=task.topic,
+                display_name=display_name,
+                author_prompt=task.author_prompt.strip()
+                or "No persona description available.",
             )
             try:
-                logger.info("Metadata subtitle prompt:\n%s", prompt)
-                result = await self._subtitle_agent.run(
+                logger.info("Metadata article prompt:\n%s", prompt)
+                result = await self._article_metadata_agent.run(
                     prompt,
                     deps=SubtitleContext(
                         title=title,
                         topic=task.topic,
                         taken_subtitles=tuple(self._taken_subtitles),
+                        display_name=display_name,
+                        author_prompt=task.author_prompt,
                     ),
                 )
                 subtitle = result.output.subtitle.strip()
+                blurb = result.output.blurb.strip()
             except Exception as exc:  # enrichment must not fail an issue
                 logger.warning(
-                    "Metadata agent could not generate a subtitle for "
+                    "Metadata agent could not generate metadata for "
                     "article %d (%s); using the fallback.",
                     task.position,
                     exc,
                 )
         if not subtitle:
             subtitle = fallback_subtitle(task.topic)
+        if not blurb:
+            blurb = fallback_blurb(
+                task.author_name,
+                task.author_prompt,
+                display_name,
+                task.topic,
+            )
         self._taken_subtitles.append(subtitle)
-        return subtitle
+        return ArticleMetadataOut(subtitle=subtitle, blurb=blurb)
 
 
-def _with_byline(article: GeneratedArticle) -> str:
-    """Insert the byline and blurb after the article title.
+def _portrait_link(portrait: str, issue_directory: Path | None) -> str:
+    """Build an issue-relative link for a stored portrait path."""
+    if not portrait:
+        return ""
+    path = Path(portrait)
+    if not path.is_absolute():
+        path = Path.cwd() / path
+    if issue_directory is not None:
+        try:
+            relative = os.path.relpath(
+                path, start=Path(issue_directory).resolve()
+            )
+            return relative.replace(os.sep, "/")
+        except ValueError:
+            pass
+    return str(portrait).replace(os.sep, "/")
+
+
+def _with_byline(
+    article: GeneratedArticle, issue_directory: Path | None = None
+) -> str:
+    """Insert the portrait, byline and blurb after the article title.
 
     The article body is never modified: the lead paragraph is extracted
     into metadata for future use, but it is not rendered here because the
     article already contains it. The subtitle is also not rendered yet.
     """
     meta = article.metadata
-    if (
-        meta is None
-        or not meta.author_display_name
-        or not meta.author_blurb
-    ):
+    if meta is None:
+        return article.markdown
+    display_name = strip_html_tags(meta.author_display_name)
+    blurb = clean_author_blurb(meta.author_blurb, display_name)
+    if not display_name or not blurb:
         return article.markdown
     body = article.markdown.strip()
     lines = body.splitlines()
@@ -524,10 +661,17 @@ def _with_byline(article: GeneratedArticle) -> str:
         if line.strip().startswith("#"):
             title_index = index
             break
-    header = (
-        f"*By {meta.author_display_name}*\n\n"
-        f"{meta.author_blurb}"
-    )
+
+    header_parts: list[str] = []
+    portrait_link = _portrait_link(meta.author_portrait, issue_directory)
+    if portrait_link:
+        header_parts.append(
+            f"![Portrait of {display_name}](<{portrait_link}>)"
+        )
+    header_parts.append(f"*By {display_name}*")
+    header_parts.append(blurb)
+    header = "\n\n".join(header_parts)
+
     if title_index is None:
         return f"{header}\n\n{body}"
     before = "\n".join(lines[: title_index + 1])
@@ -540,7 +684,10 @@ def concatenate_articles(request: AssemblyRequest) -> str:
     header = (
         f"# {request.magazine_name} - Issue #{request.issue_number}"
     )
-    articles = [_with_byline(article).strip() for article in request.articles]
+    articles = [
+        _with_byline(article, request.issue_directory).strip()
+        for article in request.articles
+    ]
     if not articles:
         return header + "\n"
     return "\n\n".join([header, *articles]).rstrip() + "\n"
