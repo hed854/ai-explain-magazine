@@ -7,6 +7,7 @@ import asyncio
 import logging
 import re
 import shutil
+import webbrowser
 from typing import Sequence
 
 from rich.console import Console
@@ -26,6 +27,7 @@ from .agents import (
 )
 from .config import Settings
 from .db import Database
+from .html_magazine import HtmlPublishError, publish_issue_html
 from .library import load_authors, load_formats
 from .logging_setup import close_logging, configure_logging
 from .models import (
@@ -165,6 +167,12 @@ def _status_cell(status: str) -> Text:
         "failed": "red",
     }
     return Text(status, style=styles.get(status, ""))
+
+
+def _html_cell(issue: Issue) -> Text:
+    if issue.html_path.is_file():
+        return Text("yes", style="green")
+    return Text("no", style="dim")
 
 
 def _check_status_cell(status: CheckStatus) -> Text:
@@ -496,6 +504,7 @@ def cmd_list_issues(args: argparse.Namespace, console: Console) -> int:
         table.add_column("#", justify="right")
         table.add_column("Title")
         table.add_column("Status")
+        table.add_column("HTML", justify="center")
         table.add_column("Working directory", overflow="fold")
         table.add_column("Articles & sources", overflow="fold")
 
@@ -512,6 +521,7 @@ def cmd_list_issues(args: argparse.Namespace, console: Console) -> int:
                 str(issue.number),
                 Text(issue.title or "-", style="" if issue.title else "dim"),
                 _status_cell(issue.status),
+                _html_cell(issue),
                 Text(str(issue.directory)),
                 Text("\n".join(details) if details else "(none)"),
             )
@@ -789,10 +799,75 @@ def cmd_generate_issue(args: argparse.Namespace, console: Console) -> int:
                 border_style="green",
             )
         )
+        console.print(
+            "[dim]Build the HTML edition with: "
+            "python -m aem generate html[/]"
+        )
         return 0
     finally:
         if logger is not None:
             close_logging(logger)
+        db.close()
+
+
+def cmd_generate_html(args: argparse.Namespace, console: Console) -> int:
+    """Build the HTML5 edition from an existing Markdown issue (no model calls)."""
+    settings, db = _open_app()
+    logger = configure_logging(None, console, level=settings.log_level)
+    try:
+        magazine = _choose_magazine(db, console)
+        issue = _choose_issue(db, magazine, console)
+        if not issue.markdown_path.is_file():
+            raise CliError(
+                f"No Markdown issue found at {issue.markdown_path}. "
+                "Generate the issue first with: python -m aem generate issue"
+            )
+
+        use_images = not bool(getattr(args, "no_images", False))
+        refresh_images = bool(getattr(args, "refresh_images", False))
+        cover_query = getattr(args, "cover_query", None)
+        with console.status(
+            "[cyan]Building the HTML edition...[/]"
+        ) as status:
+            status.update("[cyan]Layout, images and credits...[/]")
+            result = publish_issue_html(
+                settings=settings,
+                db=db,
+                magazine=magazine,
+                issue=issue,
+                use_images=use_images,
+                refresh_images=refresh_images,
+                cover_query=cover_query,
+            )
+
+        image_label = (
+            f"{result.visual_count} image(s)"
+            if use_images
+            else "local images/placeholders only"
+        )
+        console.print(
+            Panel(
+                Text(
+                    f"Issue #{issue.number}: {issue.title or magazine.name}\n"
+                    f"HTML: {result.html_path}\n"
+                    f"Assets: {result.assets_dir}\n"
+                    f"Content: {result.article_count} article(s), "
+                    f"{image_label}"
+                ),
+                title="HTML edition published",
+                border_style="green",
+            )
+        )
+        if getattr(args, "open", False):
+            try:
+                webbrowser.open(result.html_path.resolve().as_uri())
+            except Exception as exc:
+                logger.warning("Could not open the browser: %s", exc)
+        return 0
+    except HtmlPublishError as exc:
+        raise CliError(str(exc)) from exc
+    finally:
+        close_logging(logger)
         db.close()
 
 
@@ -877,6 +952,35 @@ def build_parser() -> argparse.ArgumentParser:
         help="Skip the LM Studio reachability preflight.",
     )
     generate_issue.set_defaults(handler=cmd_generate_issue)
+
+    generate_html = generate_commands.add_parser(
+        "html",
+        help="Build the HTML5 edition of an existing issue.",
+    )
+    generate_html.add_argument(
+        "--no-images",
+        action="store_true",
+        help=(
+            "Do not query Unsplash; use local assets/ overrides or "
+            "designed placeholders."
+        ),
+    )
+    generate_html.add_argument(
+        "--refresh-images",
+        action="store_true",
+        help="Search Unsplash again instead of reusing credits.json.",
+    )
+    generate_html.add_argument(
+        "--cover-query",
+        default=None,
+        help="Override the automatic Unsplash search for the cover.",
+    )
+    generate_html.add_argument(
+        "--open",
+        action="store_true",
+        help="Open the generated HTML edition in the default browser.",
+    )
+    generate_html.set_defaults(handler=cmd_generate_html)
 
     self_check = commands.add_parser(
         "self-check",

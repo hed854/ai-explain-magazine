@@ -1,3 +1,7 @@
 pydantic-ai>=2.75,<3
 rich>=13.0
 python-dotenv>=1.0
+markdown-it-py>=3.0,<5
+mdit-py-plugins>=0.4,<1
+latex2mathml>=3.77,<4
+Pygments>=2.13,<3

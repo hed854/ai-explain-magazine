@@ -13,7 +13,9 @@ from urllib.error import URLError
 from aem.config import Settings
 from aem.self_check import (
     CheckStatus,
+    check_html_templates,
     check_lm_studio,
+    check_unsplash,
     run_self_check,
 )
 
@@ -166,6 +168,35 @@ class SelfCheckTests(unittest.TestCase):
         self.assertIn("Author prompts", names)
         self.assertIn("Format prompts", names)
         self.assertIn("Database", names)
+
+    def test_html_templates_are_present(self) -> None:
+        result = check_html_templates()
+        self.assertIs(result.status, CheckStatus.OK)
+        self.assertIn("issue.css", result.detail)
+
+    def test_unsplash_without_key_is_a_warning(self) -> None:
+        settings = self._settings("http://127.0.0.1:1/v1")
+        results = check_unsplash(settings)
+        self.assertEqual(len(results), 1)
+        self.assertIs(results[0].status, CheckStatus.WARNING)
+        self.assertIn("AEM_UNSPLASH_ACCESS_KEY", results[0].detail)
+
+    def test_unsplash_unreachable_is_a_warning(self) -> None:
+        settings = self._settings("http://127.0.0.1:1/v1")
+        settings = Settings(
+            **{
+                **settings.__dict__,
+                "unsplash_access_key": "test-key",
+            }
+        )
+        with patch(
+            "aem.self_check.urllib.request.urlopen",
+            side_effect=URLError("connection refused"),
+        ):
+            results = check_unsplash(settings)
+        self.assertEqual(len(results), 1)
+        self.assertIs(results[0].status, CheckStatus.WARNING)
+        self.assertIn("Cannot reach Unsplash", results[0].detail)
 
 
 if __name__ == "__main__":

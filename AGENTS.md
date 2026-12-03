@@ -19,10 +19,13 @@ mapper (deterministic)
   -> ...
   -> reducer (deterministic)
   -> data/library/<magazine-slug>/<NNN>/issue-NNN.md
+  -> `generate html` -> issue-NNN.html + assets/
 ```
 
 Everything is stored on the local filesystem / SQLite. The app itself needs no
-internet access.
+internet access, except for the optional Unsplash photo search used by
+`generate html`; without it, the HTML edition uses local overrides or
+placeholders.
 
 ## Non-negotiable constraints
 
@@ -34,7 +37,15 @@ internet access.
   LLM agents. Do not "restore" Granite mapper/reducer calls without an explicit
   request.
 - **Generated Markdown is never stored in SQLite.** Only magazine/issue/article
-  metadata, sources, plans and prompts live in the database.
+  metadata, sources, plans and prompts live in the database. The HTML edition
+  and image credits are filesystem artifacts too.
+- **The HTML edition is a deterministic post-generation step.** It is not an
+  agent and never calls an LLM. It parses the assembled Markdown and combines
+  it with `article_metadata`.
+- **Unsplash photos are hotlinked, never re-hosted.** Follow the Unsplash API
+  guidelines: use the returned `photo.urls` URLs, trigger the photo's download
+  endpoint, credit the photographer and Unsplash with UTM links, and keep the
+  Access Key/Secret Key confidential. Local overrides in `assets/` are allowed.
 - **The magazine editorial prompt is owned by the user.** The CLI creates a
   blank `magazine.md` but never edits it.
 - **Upstream compatibility matters.** Keep `python -m aem ...` working and keep
@@ -53,6 +64,7 @@ python -m aem new magazine
 python -m aem new issue
 python -m aem generate issue --dry-run
 python -m aem generate issue
+python -m aem generate html
 ```
 
 Run the test suite (no LM Studio required — tests use fake agents):
@@ -77,6 +89,10 @@ python -m unittest discover -s tests -v
 | `python -m aem generate issue` | Run the full pipeline. |
 | `python -m aem generate issue --dry-run` | Run only the mapper and print consolidated prompts; writes nothing. |
 | `python -m aem generate issue --skip-check` | Skip the LM Studio reachability preflight. |
+| `python -m aem generate html` | Build `issue-NNN.html` from an existing issue; no LLM calls. |
+| `python -m aem generate html --no-images` | Skip Unsplash; use local overrides or placeholders. |
+| `python -m aem generate html --refresh-images` | Search Unsplash again instead of reusing credits. |
+| `python -m aem generate html --cover-query "..."` | Override the automatic cover search. |
 
 `--dry-run` needs no LM Studio. Full generation preflights the endpoint unless
 `--skip-check` is passed.
@@ -96,9 +112,12 @@ python -m unittest discover -s tests -v
 | `aem/metadata.py` | Deterministic title/lead extraction, validators, fallbacks, prompt hashing. |
 | `aem/library.py` | Load author/format prompts from directories. |
 | `aem/db.py` | SQLite wrapper and append-only migrations. |
-| `aem/storage.py` | Slug helpers, safe tree deletion, atomic writes. |
+| `aem/storage.py` | Slug helpers, safe tree deletion, atomic text/binary/copy writes. |
 | `aem/logging_setup.py` | Rich console + per-issue file logging. |
-| `aem/self_check.py` | Configuration, storage, LM Studio `/models`, catalog and DB checks. |
+| `aem/self_check.py` | Configuration, storage, LM Studio, catalogs, database, HTML templates and Unsplash checks. |
+| `aem/unsplash.py` | Unsplash search, 24 h response cache, photo picker, download trigger, attribution URLs. |
+| `aem/html_magazine.py` | Parses assembled Markdown, prepares assets/credits, renders and publishes `issue-NNN.html`. |
+| `aem/templates/issue.css`, `aem/templates/issue.js` | Inline magazine styling and flipbook/pagination runtime. |
 | `tests/` | `unittest` suites using fake agents; no network. |
 | `capture_server.py`, `debug/` | Local debugging tools for capturing/replaying LM Studio requests. Not runtime code. |
 
@@ -153,6 +172,19 @@ At the end of each chain the draft must be non-empty, and metadata is saved to
 `draft` -> `generating` -> `generated` (with `generated_at`) or `failed` on any
 exception. Regenerating an already-generated issue asks for confirmation.
 
+### HTML publisher (`generate html`, deterministic)
+
+`aem.html_magazine.publish_issue_html` is not part of `MagazinePipeline` and is
+not an agent. It reads `issue-NNN.md`, loads the article rows and
+`article_metadata`, splits the Markdown at the known article titles, strips the
+reducer's portrait/byline/blurb block, and renders the HTML edition. Inline
+`$...$` and block `$$...$$` LaTeX are converted to MathML with
+`latex2mathml`; fenced code blocks are highlighted with Pygments. It writes
+`issue-NNN.html`, copies author portraits into `assets/portraits/`, and writes
+`assets/credits.json`. Unsplash images are hotlinked with attribution and are
+never copied. Publication failures raise `HtmlPublishError` and do not change
+the issue status.
+
 ## Data & storage
 
 Default layout (all paths overridable via env vars):
@@ -166,8 +198,19 @@ data/
     ├── magazine.md                # editorial prompt, read fresh at each generation
     └── <NNN>/
         ├── issue-NNN.md           # final Markdown (not in DB)
+        ├── issue-NNN.html         # HTML5 edition (after generate html)
+        ├── assets/
+        │   ├── credits.json       # Unsplash/local image credits
+        │   ├── portraits/         # copied author portraits
+        │   └── cover.*, article-NN.*  # optional local overrides
         └── generation.log         # recreated at the start of each generation
 ```
+
+- The HTML publisher parses `issue-NNN.md` and reads `article_metadata`; it
+  never regenerates content. It writes `issue-NNN.html` and `assets/credits.json`
+  atomically. Unsplash photos are hotlinked, not stored.
+- HTML publication is a separate command. `generate issue` must not publish it
+  implicitly.
 
 - Prompt catalogs: non-empty text files only; suffixes `""`, `.md`,
   `.markdown`, `.txt`, `.prompt`. Images (e.g. author portraits `*.png`) are
@@ -178,7 +221,8 @@ data/
   `author_profiles`, `article_metadata`.
 - Deletion always goes through `storage.remove_tree`, which refuses paths
   outside the library root. Keep that guard.
-- Final writes use `write_text_atomic` (temp file + `os.replace`).
+- Final writes use `write_text_atomic` (temp file + `os.replace`); binary and
+  copy helpers are `write_bytes_atomic` and `copy_file_atomic`.
 
 ## Configuration (`.env`)
 
@@ -197,6 +241,9 @@ working directory or a parent.
 | `AEM_GENERATION_RETRIES` | `0` | Keep 0: retrying a timeout restarts the article. |
 | `AEM_CHECK_TIMEOUT` | `5` | Self-check/preflight timeout. |
 | `AEM_LOG_LEVEL` | `INFO` | `ERROR`, `WARNING`, `INFO`, `DEBUG`. |
+| `AEM_UNSPLASH_ACCESS_KEY` | empty | Optional. Public photo search key; never commit it. |
+| `AEM_UNSPLASH_TIMEOUT` | `10` | Unsplash request timeout in seconds. |
+| `AEM_UNSPLASH_CACHE_DIR` | `<data>/cache/unsplash` | 24 h search-response cache. |
 | `AEM_DATA_DIR` | `data` | Base for other defaults. |
 | `AEM_LIBRARY_DIR` | `<data>/library` | Magazine/issue trees. |
 | `AEM_AUTHORS_DIR` | `<data>/authors` | Author prompts. |
@@ -283,7 +330,8 @@ useful; keep verbose payloads at DEBUG.
 - Tests use fake/recording agents and must not require LM Studio or network.
 - Cover migration/storage behavior, prompt consolidation, mapper draws and
   format exhaustion, routing, step ordering, metadata fallbacks, dry-run,
-  status transitions and log filtering.
+  status transitions, log filtering, Markdown-to-HTML parsing, escaping,
+  image fallbacks, local overrides, and the Unsplash client.
 - Run the full suite before finishing a change.
 - Style: Python 3.11+, `from __future__ import annotations`, frozen dataclasses
   for domain models, type hints, small pure helpers. Follow the surrounding
@@ -296,8 +344,12 @@ useful; keep verbose payloads at DEBUG.
 ## Gotchas
 
 - Do not parallelize writers or metadata calls.
-- Do not store generated Markdown in SQLite.
+- Do not store generated Markdown or HTML in SQLite.
 - Do not let the metadata step raise: fall back instead.
+- Unsplash images are hotlinked; never copy API images into `assets/`. Local
+  overrides are files the user placed there.
+- HTML publication never calls an LLM and must not change issue status.
+- The HTML template files are package data; keep them under `aem/templates/`.
 - Do not edit old migrations; append a new one.
 - Empty prompt files are ignored; renaming a file changes the catalog name.
 - The mapper draws formats without replacement, so an issue cannot exceed the

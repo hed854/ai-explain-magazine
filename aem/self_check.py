@@ -14,6 +14,7 @@ from dotenv import find_dotenv
 
 from .config import Settings
 from .db import Database
+from .html_magazine import TEMPLATE_DIR
 from .library import load_authors, load_formats
 
 
@@ -133,6 +134,99 @@ def check_database(settings: Settings) -> CheckResult:
         CheckStatus.OK,
         f"{settings.db_path} (schema v{version}, {magazine_count} magazine(s))",
     )
+
+
+def check_html_templates() -> CheckResult:
+    """Verify the templates required by the HTML publisher are present."""
+    missing = [
+        name
+        for name in ("issue.css", "issue.js")
+        if not (TEMPLATE_DIR / name).is_file()
+    ]
+    if missing:
+        return CheckResult(
+            "HTML templates",
+            CheckStatus.ERROR,
+            "Missing HTML template file(s): " + ", ".join(missing),
+        )
+    return CheckResult(
+        "HTML templates",
+        CheckStatus.OK,
+        f"issue.css and issue.js found in {TEMPLATE_DIR}",
+    )
+
+
+def check_unsplash(
+    settings: Settings, timeout: float | None = None
+) -> list[CheckResult]:
+    """Check the optional Unsplash integration without failing an issue."""
+    if not settings.unsplash_access_key:
+        return [
+            CheckResult(
+                "Unsplash",
+                CheckStatus.WARNING,
+                "AEM_UNSPLASH_ACCESS_KEY is not set; the HTML edition will "
+                "use local images or designed placeholders.",
+            )
+        ]
+
+    effective_timeout = max(
+        0.1,
+        float(settings.check_timeout if timeout is None else timeout),
+    )
+    url = (
+        "https://api.unsplash.com/search/photos"
+        "?query=magazine&per_page=1&orientation=landscape"
+    )
+    request = urllib.request.Request(
+        url,
+        headers={
+            "Authorization": f"Client-ID {settings.unsplash_access_key}",
+            "Accept": "application/json",
+            "Accept-Version": "v1",
+            "User-Agent": "aem-prototype-1",
+        },
+        method="GET",
+    )
+    try:
+        with urllib.request.urlopen(
+            request, timeout=effective_timeout
+        ) as response:
+            status_code = response.getcode()
+            response.read()
+    except urllib.error.HTTPError as exc:
+        if exc.code in (401, 403):
+            detail = (
+                f"Unsplash rejected the Access Key (HTTP {exc.code}); "
+                "check AEM_UNSPLASH_ACCESS_KEY."
+            )
+        elif exc.code == 429:
+            detail = (
+                "Unsplash rate limit reached (HTTP 429); the HTML edition "
+                "will fall back to local images or placeholders."
+            )
+        else:
+            detail = f"Unsplash responded with HTTP {exc.code}."
+        return [CheckResult("Unsplash", CheckStatus.WARNING, detail)]
+    except (urllib.error.URLError, TimeoutError, OSError) as exc:
+        reason = getattr(exc, "reason", exc)
+        return [
+            CheckResult(
+                "Unsplash",
+                CheckStatus.WARNING,
+                f"Cannot reach Unsplash ({reason}); the HTML edition will "
+                "use local images or designed placeholders.",
+            )
+        ]
+    return [
+        CheckResult(
+            "Unsplash",
+            CheckStatus.OK,
+            f"Unsplash API responded (HTTP {status_code}). Demo apps are "
+            "limited to 50 requests/hour.",
+        )
+    ]
+
 
 
 def _extract_model_ids(payload: object) -> list[str]:
@@ -297,5 +391,7 @@ def run_self_check(
     ]
     results.extend(check_lm_studio(settings, timeout=timeout))
     results.extend(check_catalogs(settings))
+    results.append(check_html_templates())
+    results.extend(check_unsplash(settings, timeout=timeout))
     results.append(check_database(settings))
     return SelfCheckReport(tuple(results))
