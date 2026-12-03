@@ -294,6 +294,8 @@ class RenderTests(unittest.TestCase):
         self.assertIn("First Article: A Test", html)
         self.assertIn("Second Article: Another Test", html)
         self.assertIn('data-magazine="Test Magazine"', html)
+        self.assertNotIn("cover-kicker", html)
+        self.assertIn("--accent:#1f5eff", html)
 
     def test_contents_and_article_sources_are_present(self) -> None:
         html = self.render()

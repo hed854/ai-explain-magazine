@@ -40,7 +40,8 @@ from .unsplash import (
 logger = logging.getLogger(__name__)
 
 TEMPLATE_DIR = Path(__file__).resolve().with_name("templates")
-DEFAULT_ACCENT = "#2f5bea"
+DEFAULT_ACCENT = "#1f5eff"
+FALLBACK_IMAGE_COLOR = "#e6ecfb"
 IMAGE_SUFFIXES = (".jpg", ".jpeg", ".png", ".webp", ".avif")
 PYGMENTS_STYLE = "monokai"
 
@@ -668,7 +669,7 @@ def _resolve_visual(
                 photo, query, width, sizes, download_triggered=tracked
             )
 
-    return Visual(source="none", color="#e8e8e4")
+    return Visual(source="none", color=FALLBACK_IMAGE_COLOR)
 
 
 def _prepare_visuals(
@@ -872,7 +873,7 @@ def _image_html(
         return (
             f'<img class="{css_class}" src="{_escape(visual.url)}" '
             f'alt="{_escape(alt)}" loading="{loading}" decoding="async" '
-            f'style="background-color:{_escape(visual.color or "#e8e8e4")}">'
+            f'style="background-color:{_escape(visual.color or FALLBACK_IMAGE_COLOR)}">'
         )
     if visual.source == "unsplash":
         attrs = [
@@ -896,7 +897,7 @@ def _image_html(
     return (
         f'<div class="{css_class} image-fallback" '
         f'role="img" aria-label="{_escape(alt)}" '
-        f'style="background-color:{_escape(visual.color or "#e8e8e4")}">'
+        f'style="background-color:{_escape(visual.color or FALLBACK_IMAGE_COLOR)}">'
         f'<span>{_escape(fallback_alt)}</span></div>'
     )
 
@@ -913,36 +914,10 @@ def _rgb_to_hex(rgb: tuple[int, int, int]) -> str:
     return "#" + "".join(f"{max(0, min(255, value)):02x}" for value in rgb)
 
 
-def _relative_luminance(rgb: tuple[int, int, int]) -> float:
-    values = []
-    for channel in rgb:
-        value = channel / 255
-        values.append(
-            value / 12.92
-            if value <= 0.04045
-            else ((value + 0.055) / 1.055) ** 2.4
-        )
-    return 0.2126 * values[0] + 0.7152 * values[1] + 0.0722 * values[2]
-
-
-def _readable_accent(color: str) -> str:
-    """Darken a photo's dominant colour until it works on white."""
-    rgb = _hex_to_rgb(color)
-    if rgb is None:
-        return DEFAULT_ACCENT
-    luminance = _relative_luminance(rgb)
-    if luminance > 0.55:
-        factor = 0.55
-        rgb = tuple(round(channel * factor) for channel in rgb)
-    elif luminance < 0.035:
-        rgb = tuple(round(channel + (255 - channel) * 0.35) for channel in rgb)
-    return _rgb_to_hex(rgb)
-
-
 def _soft_accent(color: str) -> str:
     rgb = _hex_to_rgb(color)
     if rgb is None:
-        rgb = _hex_to_rgb(DEFAULT_ACCENT) or (47, 91, 234)
+        rgb = _hex_to_rgb(DEFAULT_ACCENT) or (31, 94, 255)
     mixed = tuple(round(channel + (255 - channel) * 0.88) for channel in rgb)
     return _rgb_to_hex(mixed)
 
@@ -989,11 +964,10 @@ def _cover_section(
     return f"""
 <section class="page page-cover" data-page-type="cover" data-article="0">
   <div class="cover-media">
-    {_image_html(cover, css_class="cover-image", fallback_alt=magazine.name, loading="eager", fetch_priority="high")}
+    {_image_html(cover, css_class="cover-image", fallback_alt="Cover artwork", loading="eager", fetch_priority="high")}
     <div class="cover-shade"></div>
   </div>
   <div class="cover-card">
-    <p class="cover-kicker">{_escape(magazine.name)}</p>
     <div class="cover-heading">
       <h1 class="cover-title">{_escape(magazine.name)}</h1>
       <p class="cover-issue">Issue {issue.number:02d}</p>
@@ -1094,7 +1068,7 @@ def _opener_section(
     return f"""
 <section class="page page-opener" data-page-type="opener" data-article="{article.position}">
   <div class="opener-media">
-    {_image_html(visual, css_class="opener-image", fallback_alt=article.title, loading="eager")}
+    {_image_html(visual, css_class="opener-image", fallback_alt="Article illustration", loading="eager")}
   </div>
   <div class="opener-content">
     {format_label}
@@ -1187,7 +1161,7 @@ def render_issue_html(
         ".page-body .page-content pre { line-height: 1.48; }\n"
     )
 
-    accent = _readable_accent(cover.color) if cover.color else DEFAULT_ACCENT
+    accent = DEFAULT_ACCENT
     soft = _soft_accent(accent)
     document_title = issue_title or f"{magazine.name} - Issue #{issue.number}"
     description = ""
@@ -1204,7 +1178,8 @@ def render_issue_html(
         _opener_section(
             article,
             article_visuals.get(
-                article.position, Visual(source="none", color="#e8e8e4")
+                article.position,
+                Visual(source="none", color=FALLBACK_IMAGE_COLOR),
             ),
             portrait_urls.get(article.position, ""),
             utm_source,

@@ -1,14 +1,14 @@
 :root {
   color-scheme: light;
-  --ink: #111110;
-  --ink-soft: #393935;
-  --muted: #72726c;
+  --ink: #121418;
+  --ink-soft: #363b44;
+  --muted: #69707d;
   --paper: #ffffff;
-  --stage: #f1f1ed;
-  --line: #e4e4de;
-  --line-strong: #cfcfc7;
-  --accent: #2f5bea;
-  --accent-soft: #e9edfd;
+  --stage: #f3f5fa;
+  --line: #e1e6ef;
+  --line-strong: #cbd3e0;
+  --accent: #1f5eff;
+  --accent-soft: #e8eeff;
   --page-h: min(84vh, 860px);
   --page-w: min(43vw, calc(var(--page-h) * 0.72));
   --gutter: 10px;
@@ -28,7 +28,7 @@ body {
 
 body {
   background:
-    radial-gradient(1200px 600px at 50% -10%, #ffffff 0%, #f1f1ed 55%, #eaeae5 100%);
+    radial-gradient(1200px 600px at 50% -10%, #ffffff 0%, #f3f5fa 55%, #e9eef7 100%);
   color: var(--ink);
   font-family: var(--sans);
   -webkit-font-smoothing: antialiased;
@@ -265,8 +265,9 @@ body.ready .book-viewport {
 .cover-media .image-fallback,
 .opener-media .image-fallback {
   background-image:
-    radial-gradient(circle at 18% 16%, rgba(255, 255, 255, 0.55), transparent 42%),
-    linear-gradient(135deg, rgba(0, 0, 0, 0.02), rgba(0, 0, 0, 0.22));
+    radial-gradient(circle at 18% 16%, rgba(255, 255, 255, 0.6), transparent 42%),
+    radial-gradient(circle at 82% 18%, rgba(31, 94, 255, 0.18), transparent 55%),
+    linear-gradient(135deg, rgba(31, 94, 255, 0.08), rgba(18, 20, 24, 0.2));
 }
 
 .cover-media .image-fallback {
@@ -293,15 +294,6 @@ body.ready .book-viewport {
   color: var(--ink);
   box-shadow: 0 24px 70px rgba(0, 0, 0, 0.28);
   backdrop-filter: blur(12px);
-}
-
-.cover-kicker {
-  margin: 0 0 8px;
-  font-size: 0.62rem;
-  font-weight: 700;
-  letter-spacing: 0.26em;
-  text-transform: uppercase;
-  color: var(--accent);
 }
 
 .cover-heading {
@@ -502,7 +494,7 @@ body.ready .book-viewport {
   position: relative;
   height: 34%;
   flex: 0 0 auto;
-  background: #e8e8e4;
+  background: #e6ecfb;
   overflow: hidden;
 }
 
@@ -707,7 +699,7 @@ body.ready .book-viewport {
 .page-body .page-content code {
   font-family: var(--mono);
   font-size: 0.83em;
-  background: #f2f2ee;
+  background: #eef2f9;
   padding: 0.1em 0.3em;
 }
 

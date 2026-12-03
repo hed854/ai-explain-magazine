@@ -313,7 +313,7 @@ class UnsplashClient:
             id=photo_id,
             width=int(item.get("width") or 0),
             height=int(item.get("height") or 0),
-            color=str(item.get("color") or "#e8e8e4"),
+            color=str(item.get("color") or "#e6ecfb"),
             description=str(item.get("description") or "").strip(),
             alt_description=str(item.get("alt_description") or "").strip(),
             raw_url=raw_url,
