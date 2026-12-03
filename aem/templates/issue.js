@@ -616,8 +616,36 @@
       doc.body.appendChild(print);
     }
     print.innerHTML = "";
+    if (!state.pages.length) {
+      return;
+    }
+
+    const a4Width = Math.round((210 / 25.4) * 96);
+    const a4Height = Math.round((297 / 25.4) * 96);
+    const reference =
+      state.pages.find((page) => page.offsetWidth > 0) || state.pages[0];
+    const pageWidth = reference.offsetWidth || 619;
+    const pageHeight = reference.offsetHeight || 860;
+    const scale = Math.min(a4Width / pageWidth, a4Height / pageHeight);
+    const offsetX = Math.max(0, (a4Width - pageWidth * scale) / 2);
+    const offsetY = Math.max(0, (a4Height - pageHeight * scale) / 2);
+
     state.pages.forEach((page) => {
-      print.appendChild(page.cloneNode(true));
+      const sheet = createElement("div", "print-sheet");
+      const clone = page.cloneNode(true);
+      clone.querySelectorAll("img").forEach((image) => {
+        image.loading = "eager";
+      });
+      clone.style.width = `${pageWidth}px`;
+      clone.style.height = `${pageHeight}px`;
+      clone.style.position = "absolute";
+      clone.style.left = `${offsetX}px`;
+      clone.style.top = `${offsetY}px`;
+      clone.style.transformOrigin = "top left";
+      clone.style.transform = `scale(${scale})`;
+      clone.style.boxShadow = "none";
+      sheet.appendChild(clone);
+      print.appendChild(sheet);
     });
   }
 
@@ -661,6 +689,10 @@
       case "fullscreen":
         toggleFullscreen();
         break;
+      case "pdf":
+        buildPrintEdition();
+        window.print();
+        break;
       default:
         break;
     }
@@ -697,6 +729,12 @@
       case "F":
         event.preventDefault();
         toggleFullscreen();
+        break;
+      case "p":
+      case "P":
+        event.preventDefault();
+        buildPrintEdition();
+        window.print();
         break;
       default:
         break;

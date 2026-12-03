@@ -183,7 +183,9 @@ reducer's portrait/byline/blurb block, and renders the HTML edition. Inline
 `issue-NNN.html`, copies author portraits into `assets/portraits/`, and writes
 `assets/credits.json`. Unsplash images are hotlinked with attribution and are
 never copied. Publication failures raise `HtmlPublishError` and do not change
-the issue status.
+the issue status. The interface also exposes a Save as PDF action: the print
+edition clones each paginated page into one A4 sheet, scaled to fit without
+re-paginating.
 
 ## Data & storage
 

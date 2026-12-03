@@ -246,7 +246,8 @@ The HTML uses a modern-minimal page layout:
 - measured body pages with running heads and page numbers;
 - inline `$...$` and block `$$...$$` LaTeX converted server-side to MathML;
 - fenced code blocks highlighted server-side with Pygments;- two-page spreads on desktop, single pages on mobile, keyboard/arrow/swipe
-  navigation, a contents jump, fullscreen and print styles.
+  navigation, a contents jump, fullscreen, and **Save as PDF** with one
+  magazine page per A4 PDF page.
 
 CSS and JavaScript are inline, so the edition opens directly from `file://`
 without a server. MathML and Pygments styling are generated locally; no
@@ -254,6 +255,11 @@ KaTeX/MathJax CDN or external font is required. Stock photos are the only
 resource that needs a network connection unless you provide local overrides.
 Math delimiters should be compact (`$t_2$`, not `$ t_2 $`) so currency amounts
 such as `$5` and `$10` stay literal.
+
+Click **PDF** in the controls (or press `P`) and choose “Save as PDF” in the
+browser print dialog. The print edition maps each paginated magazine page to
+exactly one A4 PDF page; it does not re-paginate or include the two-page spread
+as a single sheet.
 
 ### Unsplash
 

@@ -303,6 +303,9 @@ class RenderTests(unittest.TestCase):
         self.assertIn('class="article-source" data-article="1"', html)
         self.assertIn("<h3>A subheading</h3>", html)
         self.assertIn('href="https://example.com"', html)
+        self.assertNotIn("Article 01", html)
+        self.assertIn('<p class="eyebrow">deep-dive</p>', html)
+        self.assertIn('<p class="eyebrow">terminology</p>', html)
 
     def test_metadata_and_markdown_html_are_escaped(self) -> None:
         parsed = list(self.parsed)
@@ -328,6 +331,14 @@ class RenderTests(unittest.TestCase):
         self.assertNotIn('<link rel="stylesheet"', html)
         self.assertNotIn("fonts.googleapis.com", html)
         self.assertNotIn("cdn.jsdelivr.net", html)
+
+    def test_pdf_control_and_print_pages_are_present(self) -> None:
+        html = self.render()
+        self.assertIn('data-action="pdf"', html)
+        self.assertIn("Save as PDF", html)
+        self.assertIn("@page", html)
+        self.assertIn("size: 210mm 297mm", html)
+        self.assertIn("print-sheet", html)
 
     def test_unsplash_hotlink_and_attribution(self) -> None:
         parsed = self.parsed

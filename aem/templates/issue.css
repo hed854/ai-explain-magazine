@@ -500,7 +500,7 @@ body.ready .book-viewport {
 
 .opener-media {
   position: relative;
-  height: 47%;
+  height: 34%;
   flex: 0 0 auto;
   background: #e8e8e4;
   overflow: hidden;
@@ -560,8 +560,8 @@ body.ready .book-viewport {
 }
 
 .portrait {
-  width: 48px;
-  height: 48px;
+  width: 64px;
+  height: 64px;
   flex: 0 0 auto;
   border-radius: 50%;
   object-fit: cover;
@@ -573,7 +573,7 @@ body.ready .book-viewport {
   align-items: center;
   justify-content: center;
   color: var(--accent);
-  font-size: 1rem;
+  font-size: 1.25rem;
   font-weight: 700;
 }
 
@@ -582,8 +582,8 @@ body.ready .book-viewport {
 }
 
 .byline-name {
-  margin: 0 0 3px;
-  font-size: 0.68rem;
+  margin: 0 0 4px;
+  font-size: 0.7rem;
   font-weight: 700;
   letter-spacing: 0.08em;
   text-transform: uppercase;
@@ -591,8 +591,8 @@ body.ready .book-viewport {
 
 .byline-blurb {
   margin: 0;
-  font-size: 0.69rem;
-  line-height: 1.42;
+  font-size: 0.85rem;
+  line-height: 1.45;
   color: var(--muted);
 }
 
@@ -1037,6 +1037,11 @@ body.ready .book-viewport {
   display: none;
 }
 
+@page {
+  size: 210mm 297mm;
+  margin: 0;
+}
+
 @media (max-width: 899px) {
   :root {
     --page-h: calc(100dvh - 150px);
@@ -1104,7 +1109,7 @@ body.ready .book-viewport {
   }
 
   .opener-media {
-    height: 38%;
+    height: 30%;
   }
 
   .opener-content {
@@ -1115,8 +1120,14 @@ body.ready .book-viewport {
     font-size: clamp(1.35rem, 6.6vw, 2rem);
   }
 
+  .portrait {
+    width: 58px;
+    height: 58px;
+  }
+
   .byline-blurb {
-    font-size: 0.65rem;
+    font-size: 0.78rem;
+    line-height: 1.4;
   }
 
   .edge {
@@ -1144,20 +1155,18 @@ body.ready .book-viewport {
 }
 
 @media print {
-  :root {
-    --page-h: 297mm;
-    --page-w: 210mm;
-  }
-
+  html,
   body {
     background: #fff;
   }
 
   .stage,
+  .book-viewport,
   .controls,
   .edge,
   .loading,
-  .nojs-note {
+  .nojs-note,
+  .app {
     display: none !important;
   }
 
@@ -1165,16 +1174,33 @@ body.ready .book-viewport {
     display: block !important;
   }
 
-  .print-edition .page {
-    box-shadow: none;
-    break-after: page;
-    page-break-after: always;
-    width: 210mm;
-    height: 297mm;
+  .print-edition,
+  .print-edition * {
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
   }
 
-  .print-edition .page:last-child {
+  .print-sheet {
+    position: relative;
+    width: 210mm;
+    height: 297mm;
+    overflow: hidden;
+    break-after: page;
+    page-break-after: always;
+    background: #fff;
+  }
+
+  .print-sheet:last-child {
     break-after: auto;
     page-break-after: auto;
+  }
+
+  .print-sheet .page {
+    box-shadow: none;
+  }
+
+  .print-edition a {
+    color: inherit;
+    text-decoration: none;
   }
 }

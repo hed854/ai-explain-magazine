@@ -1087,17 +1087,17 @@ def _opener_section(
         f'<p class="image-credit">{credit}</p>' if credit else ""
     )
     format_label = (
-        f" &middot; {_escape(article.format_name)}"
+        f'<p class="eyebrow">{_escape(article.format_name)}</p>'
         if article.format_name
         else ""
     )
     return f"""
 <section class="page page-opener" data-page-type="opener" data-article="{article.position}">
   <div class="opener-media">
-    {_image_html(visual, css_class="opener-image", fallback_alt=article.title, loading="lazy")}
+    {_image_html(visual, css_class="opener-image", fallback_alt=article.title, loading="eager")}
   </div>
   <div class="opener-content">
-    <p class="eyebrow">Article {article.position:02d}{format_label}</p>
+    {format_label}
     <h2 class="opener-title">{_escape(article.title)}</h2>
     {subtitle}
     {byline}
@@ -1254,6 +1254,7 @@ def render_issue_html(
     <span class="page-counter" data-page-counter aria-live="polite">1 / 1</span>
     <div class="progress" aria-hidden="true"><span data-progress></span></div>
     <button type="button" data-action="next" aria-label="Next page">&#8594;</button>
+    <button type="button" data-action="pdf" aria-label="Save as PDF" title="Save as PDF (one magazine page per PDF page)">PDF</button>
     <button type="button" data-action="fullscreen" aria-label="Toggle fullscreen">&#9974;</button>
   </nav>
 
