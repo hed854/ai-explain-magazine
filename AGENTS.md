@@ -337,10 +337,11 @@ stored but unrendered. The portrait link is issue-relative.
   handler to the `aem` logger. `generation.log` is truncated/recreated at the
   start of each run.
 - INFO: mapper plan, chosen author/format, active agent, writer/interviewer
-  prompts, research URL/prompt sizes, step durations, high-level pipeline
+  prompt previews (research notes abbreviated to source count, size and
+  filename), research URL/prompt sizes, step durations, high-level pipeline
   progress.
-- DEBUG: full research prompts, model output, SQL operations, assembled
-  magazine.
+- DEBUG: full writer/interviewer prompts including research notes, full
+  research prompts, model output, SQL operations, assembled magazine.
 - WARNING: missing/unverifiable enrichment, stale author profiles.
 - ERROR: exceptions.
 
