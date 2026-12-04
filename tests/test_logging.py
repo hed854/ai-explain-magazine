@@ -30,7 +30,7 @@ def _settings() -> Settings:
     )
 
 
-def _write_request(prompt: str) -> WriteRequest:
+def _write_request(prompt: str, research: str = "") -> WriteRequest:
     return WriteRequest(
         task=ArticleTask(
             position=1,
@@ -39,12 +39,17 @@ def _write_request(prompt: str) -> WriteRequest:
             author_name="it-teacher",
             format_name="terminology",
             prompt=prompt,
-        )
+        ),
+        research=research,
     )
 
 
 class _FakeAgent:
+    def __init__(self) -> None:
+        self.prompts: list[str] = []
+
     async def run(self, prompt: str) -> SimpleNamespace:
+        self.prompts.append(prompt)
         return SimpleNamespace(output="## Article\n\nBody.")
 
 
@@ -110,6 +115,59 @@ class LoggingTests(unittest.TestCase):
         output = stream.getvalue()
         self.assertIn("Writer prompt", output)
         self.assertIn("WRITER PROMPT", output)
+
+    def test_writer_info_log_abbreviates_research_notes(self) -> None:
+        stream = io.StringIO()
+        console = Console(file=stream, force_terminal=False, width=120)
+        writer = PydanticWriter(_settings())
+        fake_agent = _FakeAgent()
+        writer._agent = fake_agent
+        research = (
+            "# Research notes - Article 01\n\n"
+            "## Source 1 - https://example.com\n\n"
+            "SECRET RESEARCH BODY"
+        )
+        logger = configure_logging(None, console, level=logging.INFO)
+        try:
+            asyncio.run(
+                writer.run(
+                    _write_request("WRITER PROMPT", research=research)
+                )
+            )
+        finally:
+            close_logging(logger)
+
+        output = stream.getvalue()
+        self.assertIn("Writer prompt", output)
+        self.assertIn("WRITER PROMPT", output)
+        self.assertIn("Research notes: 1 source(s)", output)
+        self.assertIn("research-01.md", output)
+        self.assertNotIn("SECRET RESEARCH BODY", output)
+        self.assertIn("SECRET RESEARCH BODY", fake_agent.prompts[0])
+
+    def test_writer_debug_log_keeps_the_full_prompt(self) -> None:
+        stream = io.StringIO()
+        console = Console(file=stream, force_terminal=False, width=120)
+        writer = PydanticWriter(_settings())
+        writer._agent = _FakeAgent()
+        research = (
+            "# Research notes - Article 01\n\n"
+            "## Source 1 - https://example.com\n\n"
+            "SECRET RESEARCH BODY"
+        )
+        logger = configure_logging(None, console, level=logging.DEBUG)
+        try:
+            asyncio.run(
+                writer.run(
+                    _write_request("WRITER PROMPT", research=research)
+                )
+            )
+        finally:
+            close_logging(logger)
+
+        output = stream.getvalue()
+        self.assertIn("Writer full prompt", output)
+        self.assertIn("SECRET RESEARCH BODY", output)
 
     def test_interviewer_prompt_is_logged_at_info(self) -> None:
         stream = io.StringIO()

@@ -213,8 +213,8 @@ may still produce little text.
 | --- | --- |
 | `ERROR` | Exceptions only. |
 | `WARNING` | Missing or unverifiable information. |
-| `INFO` | Mapper assignments (topic, author, format), active agent, writer/interviewer prompts, research URL/prompt sizes, step durations, high-level pipeline steps. Default. |
-| `DEBUG` | Everything else: full research prompts, model output, SQL operations. |
+| `INFO` | Mapper assignments (topic, author, format), active agent, writer/interviewer prompt previews (research notes abbreviated to source count, size and filename), research URL/prompt sizes, step durations, high-level pipeline steps. Default. |
+| `DEBUG` | Everything else: full writer/interviewer prompts including research notes, full research prompts, model output, SQL operations. |
 
 Each issue still writes `generation.log` in its working directory. The log
 level applies to that file and to the Rich console output.

@@ -159,6 +159,30 @@ def _write_prompt(request: WriteRequest) -> str:
     return f"{request.task.prompt.rstrip()}\n\n{research}\n"
 
 
+def _write_prompt_for_log(request: WriteRequest) -> str:
+    """Log the task prompt plus a compact summary of the research notes.
+
+    The full research text is already written to ``research-NN.md``; keeping
+    it out of the INFO log avoids duplicating tens of thousands of characters
+    in both the CLI and ``generation.log``.
+    """
+    prompt = request.task.prompt.rstrip()
+    research = request.research.strip()
+    if not research:
+        return prompt
+
+    sources = sum(
+        1
+        for line in research.splitlines()
+        if line.startswith("## Source ")
+    )
+    return (
+        f"{prompt}\n\n"
+        f"Research notes: {sources} source(s), {len(research)} characters "
+        f"- see research-{request.task.position:02d}.md"
+    )
+
+
 class PydanticAgent(Generic[InputT, OutputT]):
     """Adapt a PydanticAI agent to the shared pipeline contract."""
 
@@ -173,10 +197,12 @@ class PydanticAgent(Generic[InputT, OutputT]):
         output_type: Any = str,
         postprocess: Callable[[OutputT], OutputT] = _identity,
         empty_error: str | None = None,
+        prompt_for_log: Callable[[InputT], str] | None = None,
     ):
         self.name = name
         self._display_name = name.capitalize()
         self._to_prompt = to_prompt
+        self._prompt_for_log = prompt_for_log
         self._postprocess = postprocess
         self._empty_error = empty_error
         self._agent: PydanticAIAgent[None, OutputT] = PydanticAIAgent(
@@ -190,7 +216,13 @@ class PydanticAgent(Generic[InputT, OutputT]):
 
     async def run(self, request: InputT) -> AgentResult[OutputT]:
         prompt = self._to_prompt(request)
-        logger.info("%s prompt:\n%s", self._display_name, prompt)
+        info_prompt = (
+            self._prompt_for_log(request)
+            if self._prompt_for_log is not None
+            else prompt
+        )
+        logger.info("%s prompt:\n%s", self._display_name, info_prompt)
+        logger.debug("%s full prompt:\n%s", self._display_name, prompt)
         result = await self._agent.run(prompt)
         logger.debug("%s output:\n%s", self._display_name, result.output)
         output = self._postprocess(result.output)
@@ -412,6 +444,7 @@ class PydanticWriter(PydanticAgent[WriteRequest, str]):
             to_prompt=_write_prompt,
             postprocess=_clean_markdown,
             empty_error="The writer agent returned an empty article.",
+            prompt_for_log=_write_prompt_for_log,
         )
 
 
@@ -427,6 +460,7 @@ class PydanticInterviewer(PydanticAgent[WriteRequest, str]):
             to_prompt=_write_prompt,
             postprocess=_clean_markdown,
             empty_error="The interviewer agent returned an empty article.",
+            prompt_for_log=_write_prompt_for_log,
         )
 
 
