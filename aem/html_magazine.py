@@ -947,35 +947,50 @@ def _cover_section(
     cover: Visual,
     utm_source: str,
 ) -> str:
-    titles = []
+    bands = []
     for article in parsed:
-        titles.append(
+        label = article.format_name.strip() or "Feature"
+        bands.append(
             "<li>"
-            f'<span class="cover-number">{article.position:02d}</span>'
+            f'<span class="cover-band-label">{_escape(label)}</span>'
             f'<span class="cover-article-title">{_escape(article.title)}</span>'
             "</li>"
         )
-    many = ' cover-many' if len(parsed) > 4 else ""
+
+    count = len(parsed)
+    if count > 10:
+        scale = 0.80
+    elif count > 6:
+        scale = 0.86
+    elif count > 4:
+        scale = 0.92
+    else:
+        scale = 1.00
+
     credit = _credit_html(cover, utm_source)
     credit_html = (
         f'<p class="cover-credit">{credit}</p>' if credit else ""
     )
-    deck = f"{len(parsed)} stories in this issue" if parsed else ""
+    bands_html = (
+        f'<ol class="cover-titles" data-count="{count}" '
+        f'style="--band-scale:{scale:.2f}">{"".join(bands)}</ol>'
+        if bands
+        else ""
+    )
     return f"""
 <section class="page page-cover" data-page-type="cover" data-article="0">
   <div class="cover-media">
     {_image_html(cover, css_class="cover-image", fallback_alt="Cover artwork", loading="eager", fetch_priority="high")}
     <div class="cover-shade"></div>
   </div>
-  <div class="cover-card">
-    <div class="cover-heading">
-      <h1 class="cover-title">{_escape(magazine.name)}</h1>
+  <header class="cover-masthead">
+    <div class="cover-meta">
       <p class="cover-issue">Issue {issue.number:02d}</p>
+      {credit_html}
     </div>
-    <p class="cover-deck">{_escape(deck)}</p>
-    <ol class="cover-titles{many}">{''.join(titles)}</ol>
-    {credit_html}
-  </div>
+    <h1 class="cover-title">{_escape(magazine.name)}</h1>
+  </header>
+  {bands_html}
 </section>"""
 
 

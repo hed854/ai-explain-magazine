@@ -4,6 +4,7 @@ import json
 import logging
 import tempfile
 import unittest
+from dataclasses import replace
 from pathlib import Path
 from unittest.mock import patch
 
@@ -289,13 +290,29 @@ class RenderTests(unittest.TestCase):
 
     def test_cover_contains_title_issue_and_article_titles(self) -> None:
         html = self.render()
+        self.assertIn('class="cover-masthead"', html)
         self.assertIn('class="cover-title">Test Magazine</h1>', html)
         self.assertIn("Issue 01", html)
+        self.assertIn('class="cover-titles" data-count="2"', html)
+        self.assertIn('class="cover-band-label">deep-dive</span>', html)
+        self.assertIn('class="cover-band-label">terminology</span>', html)
         self.assertIn("First Article: A Test", html)
         self.assertIn("Second Article: Another Test", html)
         self.assertIn('data-magazine="Test Magazine"', html)
         self.assertNotIn("cover-kicker", html)
+        self.assertNotIn("stories in this issue", html)
+        self.assertNotIn("cover-card", html)
+        self.assertNotIn("cover-deck", html)
         self.assertIn("--accent:#1f5eff", html)
+
+    def test_cover_has_one_band_per_article(self) -> None:
+        html = self.render()
+        self.assertEqual(html.count('class="cover-band-label"'), len(self.parsed))
+
+    def test_cover_band_falls_back_to_feature_label(self) -> None:
+        parsed = [replace(self.parsed[0], format_name="")]
+        html = self.render(parsed)
+        self.assertIn('class="cover-band-label">Feature</span>', html)
 
     def test_contents_and_article_sources_are_present(self) -> None:
         html = self.render()
