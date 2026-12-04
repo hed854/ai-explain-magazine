@@ -18,6 +18,8 @@ from aem.models import (
     Format,
     MetadataRequest,
     PlanRequest,
+    ResearchResult,
+    ResearchSourceSummary,
     WriteRequest,
 )
 from aem.pipeline import (
@@ -110,7 +112,17 @@ class RecordingResearch:
     async def run(self, request: ArticleTask) -> SimpleNamespace:
         self.order.append("research")
         self.requests.append(request)
-        return SimpleNamespace(output=self.notes)
+        return SimpleNamespace(
+            output=ResearchResult(
+                sources=(
+                    ResearchSourceSummary(
+                        url=request.urls[0] if request.urls else "",
+                        title="Test source",
+                        summary=self.notes,
+                    ),
+                )
+            )
+        )
 
 
 class RecordingMetadata:
@@ -395,7 +407,6 @@ class PipelineTests(unittest.IsolatedAsyncioTestCase):
             order,
             [
                 "mapper",
-                "research",
                 "writer",
                 "metadata",
                 "research",
@@ -404,12 +415,85 @@ class PipelineTests(unittest.IsolatedAsyncioTestCase):
                 "reducer",
             ],
         )
-        self.assertEqual(research.requests[0].position, 1)
+        self.assertEqual(len(research.requests), 1)
+        self.assertEqual(research.requests[0].position, 2)
         self.assertEqual(
-            research.requests[1].urls, ("https://example.com/rag",)
+            research.requests[0].urls, ("https://example.com/rag",)
         )
-        self.assertEqual(writer.requests[0].research, "Curated notes.")
+        self.assertEqual(writer.requests[0].research, "")
         self.assertIn("Curated notes.", writer.requests[1].research)
+        self.assertIn("Research notes - Article 02", writer.requests[1].research)
+
+        research_path = self.issue.directory / "research-02.md"
+        self.assertTrue(research_path.exists())
+        research_markdown = research_path.read_text(encoding="utf-8")
+        self.assertIn("Curated notes.", research_markdown)
+        self.assertIn("https://example.com/rag", research_markdown)
+        self.assertFalse(
+            (self.issue.directory / "research-01.md").exists()
+        )
+
+    async def test_research_failure_does_not_fail_the_issue(self) -> None:
+        class FailingResearch:
+            name = "research"
+
+            async def run(self, request: ArticleTask) -> SimpleNamespace:
+                raise RuntimeError("research unavailable")
+
+        order: list[str] = []
+        writer = RecordingWriter(order=order)
+        metadata = RecordingMetadata(order=order)
+
+        result = await self.pipeline(
+            RecordingMapper(order=order),
+            writer,
+            RecordingReducer(order=order),
+            metadata=metadata,
+            research=FailingResearch(),
+        ).generate(self.magazine, self.issue)
+
+        self.assertEqual(writer.requests[1].research, "")
+        self.assertTrue(result.markdown_path.exists())
+        self.assertFalse(
+            (self.issue.directory / "research-02.md").exists()
+        )
+
+    async def test_research_errors_are_written_but_not_sent_to_writer(
+        self,
+    ) -> None:
+        class ErrorResearch:
+            name = "research"
+
+            async def run(self, request: ArticleTask) -> SimpleNamespace:
+                return SimpleNamespace(
+                    output=ResearchResult(
+                        sources=(
+                            ResearchSourceSummary(
+                                url=request.urls[0],
+                                error="Timeout",
+                            ),
+                        )
+                    )
+                )
+
+        order: list[str] = []
+        writer = RecordingWriter(order=order)
+        metadata = RecordingMetadata(order=order)
+
+        await self.pipeline(
+            RecordingMapper(order=order),
+            writer,
+            RecordingReducer(order=order),
+            metadata=metadata,
+            research=ErrorResearch(),
+        ).generate(self.magazine, self.issue)
+
+        research_path = self.issue.directory / "research-02.md"
+        self.assertTrue(research_path.exists())
+        markdown = research_path.read_text(encoding="utf-8")
+        self.assertIn("Timeout", markdown)
+        self.assertIn("fetch or summary failed", markdown)
+        self.assertEqual(writer.requests[1].research, "")
 
     async def test_metadata_output_is_carried_to_the_reducer(self) -> None:
         reducer = RecordingReducer()

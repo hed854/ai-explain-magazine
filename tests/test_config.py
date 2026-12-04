@@ -7,6 +7,9 @@ from unittest.mock import patch
 
 from aem.config import (
     DEFAULT_BASE_URL,
+    DEFAULT_RESEARCH_MAX_CHARS,
+    DEFAULT_RESEARCH_TEMPERATURE,
+    DEFAULT_RESEARCH_TIMEOUT,
     DEFAULT_UNSPLASH_TIMEOUT,
     Settings,
     _env_int,
@@ -82,6 +85,56 @@ class ConfigTests(unittest.TestCase):
         with patch.dict(os.environ, {"AEM_GENERATION_RETRIES": "lots"}):
             with self.assertRaises(ValueError):
                 _env_int("AEM_GENERATION_RETRIES")
+
+    def test_research_settings_from_env(self) -> None:
+        with patch.dict(
+            os.environ,
+            {
+                "AEM_RESEARCH_MODEL": "ibm/granite-research",
+                "AEM_RESEARCH_TIMEOUT": "45",
+                "AEM_RESEARCH_MAX_CHARS": "30000",
+                "AEM_RESEARCH_TEMPERATURE": "0.2",
+                "AEM_RESEARCH_ALLOW_LOCAL_URLS": "true",
+            },
+        ):
+            settings = Settings.from_env()
+        self.assertEqual(settings.research_model, "ibm/granite-research")
+        self.assertEqual(settings.research_timeout, 45.0)
+        self.assertEqual(settings.research_max_chars, 30000)
+        self.assertEqual(settings.research_temperature, 0.2)
+        self.assertTrue(settings.research_allow_local_urls)
+
+    def test_research_defaults_to_interviewer_model(self) -> None:
+        with patch.dict(
+            os.environ,
+            {
+                "AEM_INTERVIEWER_MODEL": "ibm/granite-interviewer",
+                "AEM_RESEARCH_MODEL": "",
+            },
+        ):
+            settings = Settings.from_env()
+        self.assertEqual(settings.research_model, "ibm/granite-interviewer")
+        self.assertEqual(settings.research_timeout, DEFAULT_RESEARCH_TIMEOUT)
+        self.assertEqual(settings.research_max_chars, DEFAULT_RESEARCH_MAX_CHARS)
+        self.assertEqual(
+            settings.research_temperature, DEFAULT_RESEARCH_TEMPERATURE
+        )
+        self.assertFalse(settings.research_allow_local_urls)
+
+    def test_research_timeout_must_be_positive(self) -> None:
+        with patch.dict(os.environ, {"AEM_RESEARCH_TIMEOUT": "0"}):
+            with self.assertRaises(ValueError):
+                Settings.from_env()
+
+    def test_research_max_chars_must_be_positive(self) -> None:
+        with patch.dict(os.environ, {"AEM_RESEARCH_MAX_CHARS": "0"}):
+            with self.assertRaises(ValueError):
+                Settings.from_env()
+
+    def test_research_temperature_must_not_be_negative(self) -> None:
+        with patch.dict(os.environ, {"AEM_RESEARCH_TEMPERATURE": "-1"}):
+            with self.assertRaises(ValueError):
+                Settings.from_env()
 
     def test_unsplash_settings_from_env(self) -> None:
         with patch.dict(

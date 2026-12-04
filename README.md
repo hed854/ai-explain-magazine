@@ -9,7 +9,11 @@ small PydanticAI pipeline running against an OpenAI-compatible local server
    draws article formats **without replacement**. If an issue has more articles
    than available formats, generation fails with a clear error.
 2. Each article then runs an ordered **step chain**. The default chain is
-   `WriteStep -> MetadataStep`:
+   `ResearchStep -> WriteStep -> MetadataStep`:
+   - `ResearchStep` fetches each URL source with PydanticAI's local web-fetch
+     helper, asks Granite for one summary per URL, and writes
+     `research-NN.md` in the issue directory. The writer receives the
+     successful summaries. Articles without URL sources skip this step.
    - `WriteStep` routes the `interview` format to the **Interviewer Agent**
      (IBM Granite) and every other format to the **Writer Agent**
      (Gemma 12B QAT).
@@ -26,8 +30,6 @@ small PydanticAI pipeline running against an OpenAI-compatible local server
      is article-specific and is not cached per author. The byline, subtitle
      and blurb use PydanticAI native JSON-schema structured output with
      output validators (no function tools).
-   - An optional `ResearchStep` is already available and can be inserted before
-     `WriteStep`; its notes are passed to the writer.
 3. **Reducer** is a deterministic `NotAgent`: it writes an H1 with the magazine
    name and issue number, then renders each article with its portrait, byline
    and author blurb. The portrait link is issue-relative. The extracted lead
@@ -47,11 +49,12 @@ VRAM machine.
 - Python 3.11+ (tested with 3.13)
 - LM Studio (or any OpenAI-compatible endpoint) serving:
   - an interviewer model such as IBM Granite,
-  - a writer model such as Gemma 12B QAT.
+  - a writer model such as Gemma 12B QAT,
+  - a research model such as IBM Granite (defaults to the interviewer model).
 - No internet access is required by the app itself, except for the optional
-  Unsplash photo search used by the HTML edition. Without an Unsplash Access
-  Key, the HTML edition still builds with local images or designed
-  placeholders.
+  research step (when an article has URL sources) and the optional Unsplash
+  photo search used by the HTML edition. Without an Unsplash Access Key, the
+  HTML edition still builds with local images or designed placeholders.
 
 ## Installation
 
@@ -78,6 +81,7 @@ AEM_API_KEY=lm-studio
 AEM_INTERVIEWER_MODEL=ibm/granite-3.3-8b-instruct
 AEM_WRITER_MODEL=google/gemma-3-12b
 AEM_METADATA_MODEL=ibm/granite-4-h-tiny
+AEM_RESEARCH_MODEL=ibm/granite-3.3-8b-instruct
 AEM_GENERATION_TIMEOUT=1800
 AEM_GENERATION_RETRIES=0
 AEM_LOG_LEVEL=INFO
@@ -116,6 +120,8 @@ The final issue is written to:
 data/library/<magazine-slug>/<issue-number>/
 ├── issue-001.md      # final Markdown magazine
 ├── issue-001.html    # HTML5 edition (after generate html)
+├── research-01.md    # URL summaries for article 1 (if URLs were supplied)
+├── research-02.md    # URL summaries for article 2 (if URLs were supplied)
 ├── assets/           # portraits, credits, optional local images
 └── generation.log    # generation log (recreated on each run)
 ```
@@ -132,7 +138,7 @@ data/library/<magazine-slug>/<issue-number>/
 | `python -m aem list formats` | Show the article format prompt catalog. |
 | `python -m aem delete issue` | Delete an issue's database rows and working directory, after a warning. |
 | `python -m aem delete magazine` | Delete a magazine, all its issues from the database and the whole directory, after a big warning. |
-| `python -m aem generate issue` | Run the mapper, each article's step chain sequentially, then the reducer. |
+| `python -m aem generate issue` | Run the mapper, each article's step chain sequentially (research, writing, metadata), then the reducer. |
 | `python -m aem generate html` | Build `issue-NNN.html` and `assets/` from an existing Markdown issue; no model calls. |
 | `python -m aem generate issue --dry-run` | Run only the mapper and print the consolidated article prompts. Writes no file and changes nothing in the database. |
 | `python -m aem self-check` | Read `.env`, query the LM Studio `/models` endpoint, verify the configured models, prompt catalogs and database. Exits non-zero on errors. |
@@ -154,9 +160,10 @@ python -m aem self-check
 python -m aem self-check --timeout 10
 ```
 
-It checks the endpoint (`AEM_BASE_URL`), the interviewer/writer model IDs, the
-author and format prompt directories, and the SQLite database. Missing models
-are reported as warnings because LM Studio may load them on demand. If
+It checks the endpoint (`AEM_BASE_URL`), the interviewer/writer/metadata/
+research model IDs, the author and format prompt directories, the PydanticAI
+web-fetch helper, and the SQLite database. Missing models are reported as
+warnings because LM Studio may load them on demand. If
 `AEM_BASE_URL` has no path, `/v1` is appended automatically; custom paths are
 preserved as-is. The timeout defaults to `AEM_CHECK_TIMEOUT` (5 seconds).
 
@@ -175,6 +182,29 @@ silently cut off after 30 minutes and the pipeline reports
 `ModelTimeoutError` (visible in `generation.log` even though LM Studio keeps
 generating). If your articles take longer, increase `AEM_GENERATION_TIMEOUT`.
 
+### Research
+
+When an article has URL sources, the research step fetches each URL with
+PydanticAI's local web-fetch helper and asks the research model for one
+summary per URL. It writes `research-NN.md` next to `generation.log` and
+passes the successful summaries to the writer. Articles with only keywords
+skip research.
+
+| Setting | Default | Meaning |
+| --- | --- | --- |
+| `AEM_RESEARCH_MODEL` | `AEM_INTERVIEWER_MODEL` | Model used for per-URL summaries. |
+| `AEM_RESEARCH_TIMEOUT` | `30` | Per-URL fetch timeout in seconds. |
+| `AEM_RESEARCH_MAX_CHARS` | `20000` | Page characters sent to the model per URL. |
+| `AEM_RESEARCH_TEMPERATURE` | `0.0` | Sampling temperature; low values stay closer to the source. |
+| `AEM_RESEARCH_ALLOW_LOCAL_URLS` | `false` | Allow private/local URLs; keep false normally. |
+
+Research is deterministic around the model: Python chooses the URLs, order,
+truncation, headings and filename; Granite only summarizes one source at a
+time. A failed fetch or summary is recorded in `research-NN.md` and does not
+fail the issue. The built-in fetch uses PydanticAI's `web-fetch` extra
+(installed by `requirements.txt`) and `markdownify`, so JavaScript-only pages
+may still produce little text.
+
 ### Logging
 
 `AEM_LOG_LEVEL` sets the console and file log threshold:
@@ -183,8 +213,8 @@ generating). If your articles take longer, increase `AEM_GENERATION_TIMEOUT`.
 | --- | --- |
 | `ERROR` | Exceptions only. |
 | `WARNING` | Missing or unverifiable information. |
-| `INFO` | Mapper assignments (topic, author, format), active agent, writer/interviewer prompts, step durations, high-level pipeline steps. Default. |
-| `DEBUG` | Everything else: model output, SQL operations. |
+| `INFO` | Mapper assignments (topic, author, format), active agent, writer/interviewer prompts, research URL/prompt sizes, step durations, high-level pipeline steps. Default. |
+| `DEBUG` | Everything else: full research prompts, model output, SQL operations. |
 
 Each issue still writes `generation.log` in its working directory. The log
 level applies to that file and to the Rich console output.
@@ -197,7 +227,8 @@ level applies to that file and to the Rich console output.
   `magazine.md` at the magazine root and is read from disk on every generation.
   The CLI never edits it.
 - **Issues**: `data/library/<magazine-slug>/<NNN>/`, where `NNN` is the
-  zero-padded issue number.
+  zero-padded issue number. When an article has URL sources, its research
+  notes are written to `research-NN.md` in that directory.
 - **Author prompts**: `data/authors/<name>.md`. The filename stem is the author
   name; the file content is the voice prompt. Empty files are ignored.
 - **Format prompts**: `data/formats/<name>.md`. Same rules as authors.
@@ -324,8 +355,10 @@ The article should also follow the editorial requirements: {magazine.prompt}
 `topic` and `keywords` come from the mapper (first input keyword as topic, all
 input keywords as keywords; URL hosts are used when only URLs were supplied).
 `sources` combines the user's URLs and keywords, and the author/format/magazine
-prompts come from their respective files. The URLs are forwarded as references;
-this prototype does not scrape the pages itself.
+prompts come from their respective files. When URLs are present, the
+`ResearchStep` fetches and summarizes them first and appends the successful
+summaries to the writer prompt; otherwise the URLs are forwarded as
+references.
 
 ## Pipeline composition
 
@@ -337,6 +370,7 @@ steps and the reducer:
 PipelineSteps(
     mapper=MapperNotAgent(),
     article_steps=(
+        ResearchStep(PydanticResearchAgent(settings)),
         WriteStep(
             routes=(
                 ArticleRoute(interviewer, frozenset({"interview"})),
@@ -353,6 +387,11 @@ Each per-article step receives and returns an `ArticleContext`, so steps can be
 inserted, removed or reordered without changing the pipeline engine. The
 writer receives a `WriteRequest` containing the planned `ArticleTask` and any
 research notes produced by an earlier `ResearchStep`.
+
+`ResearchStep` fetches every URL in `ArticleTask.urls` sequentially, calls the
+research model once per URL, writes `research-NN.md` atomically, and passes
+only successful summaries to the writer. The model never chooses sources,
+their order, headings or filenames.
 
 `MetadataAgent` runs after each article is written. It extracts the title
 and lead deterministically from the draft (the lead is a copy: the article
@@ -399,8 +438,9 @@ python -m unittest discover -s tests -v
 
 They cover migrations, storage, prompt consolidation, issue/article
 transactions, cascade deletion, random mapper draws, format exhaustion,
-interviewer routing, per-article step ordering, research-to-writer handoff,
-metadata pass-through, dry-run behavior, linear ordering, reducer
+interviewer routing, per-article step ordering, deterministic research
+fetching/summarizing, research-to-writer handoff, metadata pass-through,
+dry-run behavior, linear ordering, reducer
 concatenation, log-level filtering, status transitions, failure handling,
 HTML article parsing and escaping, image fallbacks, local overrides, and the
 Unsplash search/cache/attribution client.

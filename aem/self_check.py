@@ -1,4 +1,4 @@
-"""Self-check helpers: configuration, LM Studio, catalogs and database."""
+"""Self-check helpers: configuration, LM Studio, catalogs, research and database."""
 
 from __future__ import annotations
 
@@ -156,6 +156,24 @@ def check_html_templates() -> CheckResult:
     )
 
 
+def check_research_fetch() -> CheckResult:
+    """Verify the optional PydanticAI web-fetch dependency is installed."""
+    try:
+        from pydantic_ai.common_tools.web_fetch import WebFetchLocalTool  # noqa: F401
+    except ImportError as exc:
+        return CheckResult(
+            "Research fetch",
+            CheckStatus.WARNING,
+            "PydanticAI web-fetch extra is not installed; URL research "
+            'will fail. Install it with: pip install "pydantic-ai[web-fetch]"',
+        )
+    return CheckResult(
+        "Research fetch",
+        CheckStatus.OK,
+        "PydanticAI local web-fetch helper is available",
+    )
+
+
 def check_unsplash(
     settings: Settings, timeout: float | None = None
 ) -> list[CheckResult]:
@@ -258,6 +276,7 @@ def _configured_models(
         ("Interviewer model", settings.interviewer_model),
         ("Writer model", settings.writer_model),
         ("Metadata model", settings.metadata_model),
+        ("Research model", settings.research_model),
     )
 
 
@@ -392,6 +411,7 @@ def run_self_check(
     results.extend(check_lm_studio(settings, timeout=timeout))
     results.extend(check_catalogs(settings))
     results.append(check_html_templates())
+    results.append(check_research_fetch())
     results.extend(check_unsplash(settings, timeout=timeout))
     results.append(check_database(settings))
     return SelfCheckReport(tuple(results))

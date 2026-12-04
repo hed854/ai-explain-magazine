@@ -390,6 +390,47 @@ class ReducerBylineTests(unittest.IsolatedAsyncioTestCase):
             )
             self.assertIn("*By Martin Keller*", result.output)
 
+    async def test_interview_journalist_tag_becomes_author_byline(self) -> None:
+        metadata = ArticleMetadata(
+            title="Interview of a local-model researcher",
+            author_display_name="Bruno Petrova",
+            author_blurb=(
+                "Bruno Petrova has spent more than two decades covering "
+                "high-performance computing."
+            ),
+        )
+        article = GeneratedArticle(
+            position=1,
+            topic="local models",
+            author_name="it-teacher",
+            format_name="interview",
+            markdown=(
+                "## Interview of a local-model researcher\n\n"
+                "Dr. Maya Chen is a systems researcher who repairs old\n"
+                "workstations in her spare time.\n\n"
+                "**Journalist:** What is a local model?\n\n"
+                "**Dr. Maya Chen:** A model that runs on your machine.\n\n"
+                "## Journalist: An old-style heading\n\n"
+                "```text\n"
+                "**Journalist:** this is code, not a speaker\n"
+                "```"
+            ),
+            metadata=metadata,
+        )
+
+        result = await NotAgent(concatenate_articles).run(
+            self._request(article)
+        )
+
+        self.assertIn("**Bruno Petrova:**", result.output)
+        self.assertNotIn("**Journalist:**", result.output.split("```")[0])
+        self.assertNotIn("## Journalist:", result.output)
+        self.assertIn("**Dr. Maya Chen:**", result.output)
+        self.assertIn("Dr. Maya Chen is a systems researcher", result.output)
+        self.assertIn(
+            "**Journalist:** this is code, not a speaker", result.output
+        )
+
     async def test_html_is_stripped_when_rendering_metadata(self) -> None:
         metadata = ArticleMetadata(
             title="First",

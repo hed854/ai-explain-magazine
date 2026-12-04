@@ -14,7 +14,7 @@ Flow:
 
 ```text
 mapper (deterministic)
-  -> article 1 step chain (writer/interviewer, then metadata)
+  -> article 1 step chain (research, writer/interviewer, then metadata)
   -> article 2 step chain
   -> ...
   -> reducer (deterministic)
@@ -106,9 +106,10 @@ python -m unittest discover -s tests -v
 | `aem/config.py` | `Settings.from_env()`, path defaults, base URL normalization, log level. |
 | `aem/models.py` | Frozen dataclasses: `Magazine`, `Issue`, `Article`, `ArticleTask`, requests, results. |
 | `aem/schemas.py` | Pydantic models used as structured outputs (`MagazinePlan`, `AuthorProfileOut`, `ArticleMetadataOut`). |
-| `aem/agents.py` | `Agent` protocol, `NotAgent`, PydanticAI adapters, mapper, writer, interviewer, metadata agent, reducer. |
+| `aem/agents.py` | `Agent` protocol, `NotAgent`, PydanticAI adapters, mapper, research, writer, interviewer, metadata agent, reducer. |
 | `aem/pipeline.py` | `MagazinePipeline`, per-article `ArticleStep` chain, `ArticleRoute`, dry-run, status transitions. |
-| `aem/prompts.py` | Article prompt template and writer/interviewer/profile/subtitle instructions. |
+| `aem/prompts.py` | Article/research prompt templates and writer/interviewer/profile/subtitle instructions. |
+| `aem/research.py` | Deterministic per-URL fetching, truncation and research Markdown rendering. |
 | `aem/metadata.py` | Deterministic title/lead extraction, validators, fallbacks, prompt hashing. |
 | `aem/library.py` | Load author/format prompts from directories. |
 | `aem/db.py` | SQLite wrapper and append-only migrations. |
@@ -140,19 +141,25 @@ position and that the chosen author/format names exist.
 ### 2. Per-article step chain
 
 `PipelineSteps.article_steps` is an ordered tuple. Each step receives and
-returns an `ArticleContext` (`task`, `research`, `draft`, `metadata`), so steps
-can be inserted, removed or reordered.
+returns an `ArticleContext` (`task`, `research`, `draft`, `metadata`,
+`issue_directory`), so steps can be inserted, removed or reordered.
 
 Default chain (composed in `aem/cli.py`):
 
+- `ResearchStep` — for articles with URL sources, fetches each URL
+  deterministically, asks Granite for one summary per URL, writes
+  `research-NN.md` in the issue directory and appends the successful
+  summaries to the writer prompt. Articles without URLs skip research.
 - `WriteStep` — routes `interview` format to `PydanticInterviewer` (IBM
   Granite) and every other format to `PydanticWriter` (Gemma 12B QAT).
   Routing is via `ArticleRoute`; exactly one fallback route
   (`formats=None`) is required.
 - `MetadataStep` — runs `MetadataAgent` after the draft.
 
-An optional `ResearchStep` exists and must be placed before `WriteStep`; its
-notes are appended to the writer prompt.
+`ResearchStep` must stay before `WriteStep`. It is deterministic around the
+model: Python chooses the URLs, fetch order, truncation, headings and file
+name; Granite only summarizes one source at a time. Research failures are
+warnings and must not fail an issue.
 
 At the end of each chain the draft must be non-empty, and metadata is saved to
 `article_metadata`.
@@ -162,6 +169,8 @@ At the end of each chain the draft must be non-empty, and metadata is saved to
 - Writes an H1 with the magazine name and issue number.
 - Renders each article, inserting the author portrait, `*By {display_name}*`
   and the per-article author blurb after the article's first heading.
+- For `interview` articles, replaces the line-leading `**Journalist:**`
+  placeholder with `**{display_name}:**`; fenced code is untouched.
 - The portrait link is relative to the issue Markdown file.
 - Does **not** render the subtitle or the copied lead (the article already
   contains its opening paragraph; those fields are for a future TOC).
@@ -201,6 +210,7 @@ data/
     └── <NNN>/
         ├── issue-NNN.md           # final Markdown (not in DB)
         ├── issue-NNN.html         # HTML5 edition (after generate html)
+        ├── research-NN.md         # per-article URL summaries (if URLs supplied)
         ├── assets/
         │   ├── credits.json       # Unsplash/local image credits
         │   ├── portraits/         # copied author portraits
@@ -238,6 +248,11 @@ working directory or a parent.
 | `AEM_INTERVIEWER_MODEL` | `ibm/granite-3.3-8b-instruct` | Used for `interview` format. |
 | `AEM_WRITER_MODEL` | `google/gemma-3-12b` | Used for all other formats. |
 | `AEM_METADATA_MODEL` | `ibm/granite-4-h-tiny` | Bylines, subtitles, blurbs. |
+| `AEM_RESEARCH_MODEL` | `AEM_INTERVIEWER_MODEL` | One summary per URL source. |
+| `AEM_RESEARCH_TIMEOUT` | `30` | Per-URL fetch timeout in seconds. |
+| `AEM_RESEARCH_MAX_CHARS` | `20000` | Max page characters sent to the research model. |
+| `AEM_RESEARCH_TEMPERATURE` | `0.0` | Sampling temperature for summaries. |
+| `AEM_RESEARCH_ALLOW_LOCAL_URLS` | `false` | Allow private/local URLs; keep false normally. |
 | `AEM_TEMPERATURE` | model default | Optional. |
 | `AEM_GENERATION_TIMEOUT` | `1800` | Per-attempt deadline; raise on slow hardware. |
 | `AEM_GENERATION_RETRIES` | `0` | Keep 0: retrying a timeout restarts the article. |
@@ -267,6 +282,9 @@ await agent.run(request) -> AgentResult[output]
 - `PydanticAgent` adapts a PydanticAI agent. It logs the prompt at INFO and the
   model output at DEBUG, strips one outer Markdown code fence, and supports an
   `empty_error`.
+- `ResearchAgent` orchestrates deterministic fetching and one model call per
+  URL; `PydanticResearchAgent` wires it to Granite and the PydanticAI
+  `web-fetch` extra.
 - The metadata agent uses PydanticAI `NativeOutput` + output validators (not
   function tools) and `retries=2`.
 
@@ -289,7 +307,8 @@ The article should follow this format: {format_prompt}
 The article should also follow the editorial requirements: {magazine_prompt}
 ```
 
-The prototype does not scrape URLs; they are forwarded as references.
+URLs are fetched by `ResearchStep` when present; keyword-only articles still
+forward their sources as references.
 
 ## Metadata and bylines
 
@@ -317,9 +336,11 @@ stored but unrendered. The portrait link is issue-relative.
 - `configure_logging` attaches a `RichHandler` and, for real generation, a file
   handler to the `aem` logger. `generation.log` is truncated/recreated at the
   start of each run.
-- INFO: mapper plan, chosen author/format, active agent, prompts, step
-  durations, high-level pipeline progress.
-- DEBUG: model output, SQL operations, assembled magazine.
+- INFO: mapper plan, chosen author/format, active agent, writer/interviewer
+  prompts, research URL/prompt sizes, step durations, high-level pipeline
+  progress.
+- DEBUG: full research prompts, model output, SQL operations, assembled
+  magazine.
 - WARNING: missing/unverifiable enrichment, stale author profiles.
 - ERROR: exceptions.
 
@@ -331,9 +352,10 @@ useful; keep verbose payloads at DEBUG.
 - Framework: standard library `unittest`, discovered from `tests/`.
 - Tests use fake/recording agents and must not require LM Studio or network.
 - Cover migration/storage behavior, prompt consolidation, mapper draws and
-  format exhaustion, routing, step ordering, metadata fallbacks, dry-run,
-  status transitions, log filtering, Markdown-to-HTML parsing, escaping,
-  image fallbacks, local overrides, and the Unsplash client.
+  format exhaustion, routing, step ordering, research fetching/summarizing,
+  metadata fallbacks, dry-run, status transitions, log filtering,
+  Markdown-to-HTML parsing, escaping, image fallbacks, local overrides, and
+  the Unsplash client.
 - Run the full suite before finishing a change.
 - Style: Python 3.11+, `from __future__ import annotations`, frozen dataclasses
   for domain models, type hints, small pure helpers. Follow the surrounding
@@ -348,6 +370,9 @@ useful; keep verbose payloads at DEBUG.
 - Do not parallelize writers or metadata calls.
 - Do not store generated Markdown or HTML in SQLite.
 - Do not let the metadata step raise: fall back instead.
+- Do not let the research step raise: record per-source errors and continue.
+- Research composition is deterministic: Python chooses URLs, order, headings
+  and filenames; Granite only summarizes one URL at a time.
 - Unsplash images are hotlinked; never copy API images into `assets/`. Local
   overrides are files the user placed there.
 - HTML publication never calls an LLM and must not change issue status.

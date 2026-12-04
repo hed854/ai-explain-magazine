@@ -21,6 +21,9 @@ DEFAULT_INTERVIEWER_MODEL = "ibm/granite-3.3-8b-instruct"
 DEFAULT_WRITER_MODEL = "google/gemma-3-12b"
 DEFAULT_METADATA_MODEL = "ibm/granite-4-h-tiny"
 DEFAULT_LOG_LEVEL = "INFO"
+DEFAULT_RESEARCH_TIMEOUT = 30.0
+DEFAULT_RESEARCH_MAX_CHARS = 20_000
+DEFAULT_RESEARCH_TEMPERATURE = 0.0
 DEFAULT_UNSPLASH_TIMEOUT = 10.0
 UNSPLASH_UTM_SOURCE = "aem_magazine"
 
@@ -57,6 +60,13 @@ def _env_int(name: str) -> int | None:
         return int(raw)
     except ValueError as exc:
         raise ValueError(f"{name} must be an integer, got {raw!r}") from exc
+
+
+def _env_bool(name: str) -> bool:
+    raw = os.getenv(name)
+    if raw is None or not raw.strip():
+        return False
+    return raw.strip().lower() in {"1", "true", "yes", "on"}
 
 
 def _env_log_level() -> int:
@@ -106,6 +116,11 @@ class Settings:
     interviewer_model: str
     writer_model: str
     metadata_model: str = DEFAULT_METADATA_MODEL
+    research_model: str = DEFAULT_INTERVIEWER_MODEL
+    research_timeout: float = DEFAULT_RESEARCH_TIMEOUT
+    research_max_chars: int = DEFAULT_RESEARCH_MAX_CHARS
+    research_temperature: float | None = DEFAULT_RESEARCH_TEMPERATURE
+    research_allow_local_urls: bool = False
     temperature: float | None = None
     generation_timeout: float = DEFAULT_GENERATION_TIMEOUT
     generation_retries: int = DEFAULT_GENERATION_RETRIES
@@ -150,6 +165,24 @@ class Settings:
         if check_timeout is not None and check_timeout <= 0:
             raise ValueError("AEM_CHECK_TIMEOUT must be greater than zero")
 
+        research_timeout = _env_float("AEM_RESEARCH_TIMEOUT")
+        if research_timeout is not None and research_timeout <= 0:
+            raise ValueError(
+                "AEM_RESEARCH_TIMEOUT must be greater than zero"
+            )
+
+        research_max_chars = _env_int("AEM_RESEARCH_MAX_CHARS")
+        if research_max_chars is not None and research_max_chars <= 0:
+            raise ValueError(
+                "AEM_RESEARCH_MAX_CHARS must be greater than zero"
+            )
+
+        research_temperature = _env_float("AEM_RESEARCH_TEMPERATURE")
+        if research_temperature is not None and research_temperature < 0:
+            raise ValueError(
+                "AEM_RESEARCH_TEMPERATURE must be zero or greater"
+            )
+
         unsplash_timeout = _env_float("AEM_UNSPLASH_TIMEOUT")
         if unsplash_timeout is not None and unsplash_timeout <= 0:
             raise ValueError(
@@ -163,6 +196,15 @@ class Settings:
             else None
         )
 
+        interviewer_model = (
+            os.getenv("AEM_INTERVIEWER_MODEL", DEFAULT_INTERVIEWER_MODEL).strip()
+            or DEFAULT_INTERVIEWER_MODEL
+        )
+        research_model = (
+            os.getenv("AEM_RESEARCH_MODEL", interviewer_model).strip()
+            or interviewer_model
+        )
+
         return cls(
             data_dir=data_dir,
             library_dir=library_dir,
@@ -174,16 +216,32 @@ class Settings:
             ),
             api_key=os.getenv("AEM_API_KEY", DEFAULT_API_KEY).strip()
             or DEFAULT_API_KEY,
-            interviewer_model=os.getenv(
-                "AEM_INTERVIEWER_MODEL", DEFAULT_INTERVIEWER_MODEL
-            ).strip()
-            or DEFAULT_INTERVIEWER_MODEL,
+            interviewer_model=interviewer_model,
             writer_model=os.getenv("AEM_WRITER_MODEL", DEFAULT_WRITER_MODEL).strip()
             or DEFAULT_WRITER_MODEL,
             metadata_model=os.getenv(
                 "AEM_METADATA_MODEL", DEFAULT_METADATA_MODEL
             ).strip()
             or DEFAULT_METADATA_MODEL,
+            research_model=research_model,
+            research_timeout=(
+                DEFAULT_RESEARCH_TIMEOUT
+                if research_timeout is None
+                else research_timeout
+            ),
+            research_max_chars=(
+                DEFAULT_RESEARCH_MAX_CHARS
+                if research_max_chars is None
+                else research_max_chars
+            ),
+            research_temperature=(
+                DEFAULT_RESEARCH_TEMPERATURE
+                if research_temperature is None
+                else research_temperature
+            ),
+            research_allow_local_urls=_env_bool(
+                "AEM_RESEARCH_ALLOW_LOCAL_URLS"
+            ),
             temperature=_env_float("AEM_TEMPERATURE"),
             generation_timeout=(
                 generation_timeout or DEFAULT_GENERATION_TIMEOUT

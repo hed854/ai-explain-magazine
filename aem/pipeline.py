@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import time
 from dataclasses import dataclass, replace
+from pathlib import Path
 from typing import Callable, Protocol, Sequence
 
 from .agents import Agent
@@ -26,12 +27,15 @@ from .models import (
     Magazine,
     MetadataRequest,
     PlanRequest,
+    ResearchResult,
     WriteRequest,
 )
 from .prompts import build_article_prompt, format_sources
+from .research import render_research_markdown
 from .schemas import MagazinePlan, PlannedArticle
 from .storage import write_text_atomic
 
+logger = logging.getLogger(__name__)
 ProgressCallback = Callable[[str], None]
 INTERVIEW_FORMAT_NAME = "interview"
 
@@ -128,6 +132,7 @@ class ArticleContext:
     research: str = ""
     draft: str = ""
     metadata: ArticleMetadata | None = None
+    issue_directory: Path | None = None
 
 
 class ArticleStep(Protocol):
@@ -142,17 +147,61 @@ class ArticleStep(Protocol):
 
 @dataclass(frozen=True)
 class ResearchStep:
-    """Run a research agent before the writer."""
+    """Fetch and summarize URL sources before the writer."""
 
-    agent: Agent[ArticleTask, str]
+    agent: Agent[ArticleTask, ResearchResult]
     name: str = "research"
 
     def describe(self, context: ArticleContext) -> str:
         return self.agent.name.capitalize()
 
     async def run(self, context: ArticleContext) -> ArticleContext:
-        notes = (await self.agent.run(context.task)).output
-        return replace(context, research=notes)
+        if not context.task.urls:
+            logger.info(
+                "Research skipped for article %d: no URL sources",
+                context.task.position,
+            )
+            return context
+
+        try:
+            result = (await self.agent.run(context.task)).output
+        except Exception as exc:  # research must never fail an issue
+            logger.warning(
+                "Research failed for article %d: %s",
+                context.task.position,
+                exc,
+            )
+            return context
+
+        if not result.sources:
+            return context
+
+        markdown = render_research_markdown(context.task, result.sources)
+        if context.issue_directory is not None:
+            research_path = (
+                context.issue_directory
+                / f"research-{context.task.position:02d}.md"
+            )
+            try:
+                write_text_atomic(research_path, markdown)
+                logger.info("Research notes written to %s", research_path)
+            except OSError as exc:
+                logger.warning(
+                    "Could not write research notes to %s: %s",
+                    research_path,
+                    exc,
+                )
+
+        writer_notes = (
+            render_research_markdown(
+                context.task,
+                result.sources,
+                include_errors=False,
+            )
+            if any(source.summary for source in result.sources)
+            else ""
+        )
+        return replace(context, research=writer_notes)
 
 
 @dataclass(frozen=True)
@@ -295,7 +344,10 @@ class MagazinePipeline:
             generated: list[GeneratedArticle] = []
             total = len(entries)
             for index, entry in enumerate(entries, start=1):
-                context = ArticleContext(task=entry.task)
+                context = ArticleContext(
+                    task=entry.task,
+                    issue_directory=issue.directory,
+                )
                 for step in self._steps.article_steps:
                     label = step.describe(context)
                     progress(

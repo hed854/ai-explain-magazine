@@ -13,9 +13,10 @@ from __future__ import annotations
 import logging
 import os
 import random
+import re
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Any, Callable, Generic, Protocol, TypeVar
+from typing import Any, Awaitable, Callable, Generic, Protocol, TypeVar
 from urllib.parse import urlsplit
 
 from pydantic_ai import Agent as PydanticAIAgent
@@ -51,15 +52,20 @@ from .models import (
     GeneratedArticle,
     MetadataRequest,
     PlanRequest,
+    ResearchResult,
+    ResearchSourceSummary,
     WriteRequest,
 )
 from .prompts import (
     INTERVIEWER_INSTRUCTIONS,
     PROFILE_INSTRUCTIONS,
+    RESEARCH_INSTRUCTIONS,
     SEX_INSTRUCTIONS,
     SUBTITLE_INSTRUCTIONS,
     WRITER_INSTRUCTIONS,
+    build_research_prompt,
 )
+from .research import FetchFn, build_fetcher, truncate_source
 from .schemas import (
     ArticleMetadataOut,
     AuthorProfileOut,
@@ -150,7 +156,7 @@ def _write_prompt(request: WriteRequest) -> str:
     research = request.research.strip()
     if not research:
         return request.task.prompt
-    return f"{request.task.prompt.rstrip()}\n\nResearch notes:\n{research}\n"
+    return f"{request.task.prompt.rstrip()}\n\n{research}\n"
 
 
 class PydanticAgent(Generic[InputT, OutputT]):
@@ -195,6 +201,143 @@ class PydanticAgent(Generic[InputT, OutputT]):
         ):
             raise RuntimeError(self._empty_error)
         return AgentResult(output=output)
+
+
+SummarizeFn = Callable[
+    [ArticleTask, str, str, str],
+    Awaitable[str],
+]
+
+
+class ResearchAgent:
+    """Fetch each URL deterministically and summarize it once.
+
+    The model is only asked to summarize one source at a time. Source
+    selection, ordering, truncation and Markdown composition stay in Python
+    (see :mod:`aem.research`). Fetch and summarize failures are recorded per
+    source and never abort the article.
+    """
+
+    name = "research"
+
+    def __init__(
+        self,
+        fetch: FetchFn,
+        summarize: SummarizeFn,
+        *,
+        max_chars: int = 12_000,
+    ):
+        self._fetch = fetch
+        self._summarize = summarize
+        self._max_chars = max_chars
+
+    async def run(self, task: ArticleTask) -> AgentResult[ResearchResult]:
+        if not task.urls:
+            logger.info(
+                "Research skipped for article %d: no URL sources",
+                task.position,
+            )
+            return AgentResult(ResearchResult())
+
+        sources: list[ResearchSourceSummary] = []
+        total = len(task.urls)
+        for index, url in enumerate(task.urls, start=1):
+            logger.info(
+                "Research %d/%d for article %d: %s",
+                index,
+                total,
+                task.position,
+                url,
+            )
+            try:
+                page = await self._fetch(url)
+            except Exception as exc:
+                logger.warning(
+                    "Research fetch failed for %s (article %d): %s",
+                    url,
+                    task.position,
+                    exc,
+                )
+                sources.append(
+                    ResearchSourceSummary(
+                        url=url,
+                        error=f"Could not fetch the source: {exc}",
+                    )
+                )
+                continue
+
+            content = truncate_source(page.content, self._max_chars)
+            if not content:
+                logger.warning(
+                    "Research source %s (article %d) produced no readable text",
+                    url,
+                    task.position,
+                )
+                sources.append(
+                    ResearchSourceSummary(
+                        url=url,
+                        title=page.title,
+                        error="No readable text was extracted from the source.",
+                    )
+                )
+                continue
+
+            logger.debug(
+                "Research source %s (article %d): %d characters after truncation",
+                url,
+                task.position,
+                len(content),
+            )
+            try:
+                summary = (
+                    await self._summarize(
+                        task,
+                        page.url or url,
+                        page.title,
+                        content,
+                    )
+                ).strip()
+            except Exception as exc:
+                logger.warning(
+                    "Research summary failed for %s (article %d): %s",
+                    url,
+                    task.position,
+                    exc,
+                )
+                sources.append(
+                    ResearchSourceSummary(
+                        url=url,
+                        title=page.title,
+                        error=f"Could not summarize the source: {exc}",
+                    )
+                )
+                continue
+
+            if not summary:
+                logger.warning(
+                    "Research summary was empty for %s (article %d)",
+                    url,
+                    task.position,
+                )
+                sources.append(
+                    ResearchSourceSummary(
+                        url=url,
+                        title=page.title,
+                        error="The summarizer returned an empty summary.",
+                    )
+                )
+                continue
+
+            logger.debug("Research summary for %s:\n%s", url, summary)
+            sources.append(
+                ResearchSourceSummary(
+                    url=url,
+                    title=page.title,
+                    summary=summary,
+                )
+            )
+
+        return AgentResult(ResearchResult(sources=tuple(sources)))
 
 
 class MapperError(RuntimeError):
@@ -284,6 +427,60 @@ class PydanticInterviewer(PydanticAgent[WriteRequest, str]):
             to_prompt=_write_prompt,
             postprocess=_clean_markdown,
             empty_error="The interviewer agent returned an empty article.",
+        )
+
+
+class PydanticResearchAgent(ResearchAgent):
+    """Granite-backed research agent: one model call per URL source."""
+
+    def __init__(
+        self,
+        settings: Settings,
+        *,
+        fetcher: FetchFn | None = None,
+    ):
+        model_name = settings.research_model or settings.interviewer_model
+        research_settings: ModelSettings = dict(
+            _model_settings(settings) or {}
+        )
+        if settings.research_temperature is not None:
+            research_settings["temperature"] = settings.research_temperature
+        agent: PydanticAIAgent[None, str] = PydanticAIAgent(
+            model=_build_model(settings, model_name),
+            output_type=str,
+            instructions=RESEARCH_INSTRUCTIONS,
+            retries=2,
+            model_settings=research_settings,
+            name="research",
+        )
+
+        async def summarize(
+            task: ArticleTask,
+            url: str,
+            title: str,
+            content: str,
+        ) -> str:
+            prompt = build_research_prompt(
+                topic=task.topic,
+                keywords=task.keywords,
+                url=url,
+                title=title,
+                content=content,
+            )
+            logger.info(
+                "Research prompt for %s (%d characters)",
+                url,
+                len(prompt),
+            )
+            logger.debug("Research prompt for %s:\n%s", url, prompt)
+            result = await agent.run(prompt)
+            logger.debug("Research output for %s:\n%s", url, result.output)
+            return _clean_markdown(result.output)
+
+        super().__init__(
+            fetch=fetcher or build_fetcher(settings),
+            summarize=summarize,
+            max_chars=settings.research_max_chars,
         )
 
 
@@ -620,6 +817,29 @@ class MetadataAgent:
         return ArticleMetadataOut(subtitle=subtitle, blurb=blurb)
 
 
+_INTERVIEW_CODE_FENCE = re.compile(r"(```.*?```)", re.DOTALL)
+_JOURNALIST_LABEL = re.compile(
+    r"(?im)^([ \t]*)(?:#{1,6}[ \t]+)?"
+    r"(?:\*\*Journalist:\*\*|\*\*Journalist\*\*:|"
+    r"\*\*Journalist\*\*|Journalist)"
+    r"[ \t]*:?[ \t]*"
+)
+
+
+def _replace_journalist_label(markdown: str, display_name: str) -> str:
+    """Replace the interview placeholder with the generated author byline."""
+    def replacement(match: re.Match[str]) -> str:
+        return f"{match.group(1)}**{display_name}:** "
+
+    parts = _INTERVIEW_CODE_FENCE.split(markdown)
+    return "".join(
+        part
+        if part.startswith("```")
+        else _JOURNALIST_LABEL.sub(replacement, part)
+        for part in parts
+    )
+
+
 def _portrait_link(portrait: str, issue_directory: Path | None) -> str:
     """Build an issue-relative link for a stored portrait path."""
     if not portrait:
@@ -655,6 +875,8 @@ def _with_byline(
     if not display_name or not blurb:
         return article.markdown
     body = article.markdown.strip()
+    if article.format_name.strip().casefold() == "interview":
+        body = _replace_journalist_label(body, display_name)
     lines = body.splitlines()
     title_index: int | None = None
     for index, line in enumerate(lines):

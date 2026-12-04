@@ -159,6 +159,28 @@ class WriteRequest:
 
 
 @dataclass(frozen=True)
+class ResearchSourceSummary:
+    """One URL source fetched and summarized by the research agent.
+
+    ``summary`` is the model-generated prose for this source. ``error`` is
+    set instead when fetching or summarizing failed; the other sources are
+    still processed.
+    """
+
+    url: str
+    title: str = ""
+    summary: str = ""
+    error: str = ""
+
+
+@dataclass(frozen=True)
+class ResearchResult:
+    """Per-article research output, one entry per URL source."""
+
+    sources: tuple[ResearchSourceSummary, ...] = ()
+
+
+@dataclass(frozen=True)
 class ArticleMetadata:
     """Per-article metadata produced after the article has been written.
 

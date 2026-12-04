@@ -15,6 +15,7 @@ from aem.self_check import (
     CheckStatus,
     check_html_templates,
     check_lm_studio,
+    check_research_fetch,
     check_unsplash,
     run_self_check,
 )
@@ -73,6 +74,7 @@ class SelfCheckTests(unittest.TestCase):
             interviewer_model="ibm/granite",
             writer_model="google/gemma",
             metadata_model="ibm/granite-4-h-tiny",
+            research_model="ibm/granite",
             temperature=0.0,
             check_timeout=2.0,
             log_level=logging.INFO,
@@ -90,7 +92,7 @@ class SelfCheckTests(unittest.TestCase):
         )
         results = check_lm_studio(self._settings(base_url))
 
-        self.assertEqual(len(results), 5)
+        self.assertEqual(len(results), 6)
         self.assertTrue(
             all(result.status is CheckStatus.OK for result in results)
         )
@@ -102,6 +104,7 @@ class SelfCheckTests(unittest.TestCase):
                 "Interviewer model",
                 "Writer model",
                 "Metadata model",
+                "Research model",
             ],
         )
 
@@ -173,6 +176,11 @@ class SelfCheckTests(unittest.TestCase):
         result = check_html_templates()
         self.assertIs(result.status, CheckStatus.OK)
         self.assertIn("issue.css", result.detail)
+
+    def test_research_fetch_dependency_is_available(self) -> None:
+        result = check_research_fetch()
+        self.assertIs(result.status, CheckStatus.OK)
+        self.assertIn("web-fetch", result.detail)
 
     def test_unsplash_without_key_is_a_warning(self) -> None:
         settings = self._settings("http://127.0.0.1:1/v1")

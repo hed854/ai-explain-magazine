@@ -22,6 +22,7 @@ from .agents import (
     MetadataAgent,
     NotAgent,
     PydanticInterviewer,
+    PydanticResearchAgent,
     PydanticWriter,
     concatenate_articles,
 )
@@ -43,6 +44,7 @@ from .pipeline import (
     MagazinePipeline,
     MetadataStep,
     PipelineSteps,
+    ResearchStep,
     WriteStep,
 )
 from .self_check import (
@@ -271,6 +273,8 @@ def cmd_self_check(args: argparse.Namespace, console: Console) -> int:
     config_body.append(settings.writer_model)
     config_body.append("\nMetadata      ", style="dim")
     config_body.append(settings.metadata_model)
+    config_body.append("\nResearch      ", style="dim")
+    config_body.append(settings.research_model)
     config_body.append("\nLog level     ", style="dim")
     config_body.append(logging.getLevelName(settings.log_level))
     config_body.append("\nData dir      ", style="dim")
@@ -699,9 +703,13 @@ def cmd_generate_issue(args: argparse.Namespace, console: Console) -> int:
         writer = PydanticWriter(settings)
         interviewer = PydanticInterviewer(settings)
         metadata_agent = MetadataAgent(settings, db)
-        steps = PipelineSteps(
-            mapper=MapperNotAgent(),
-            article_steps=(
+        article_steps = []
+        if not dry_run:
+            article_steps.append(
+                ResearchStep(PydanticResearchAgent(settings))
+            )
+        article_steps.extend(
+            [
                 WriteStep(
                     routes=(
                         ArticleRoute(
@@ -712,7 +720,11 @@ def cmd_generate_issue(args: argparse.Namespace, console: Console) -> int:
                     )
                 ),
                 MetadataStep(metadata_agent),
-            ),
+            ]
+        )
+        steps = PipelineSteps(
+            mapper=MapperNotAgent(),
+            article_steps=tuple(article_steps),
             reducer=NotAgent(concatenate_articles, name="reducer"),
         )
         pipeline = MagazinePipeline(
