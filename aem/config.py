@@ -21,6 +21,8 @@ DEFAULT_INTERVIEWER_MODEL = "ibm/granite-3.3-8b-instruct"
 DEFAULT_WRITER_MODEL = "google/gemma-3-12b"
 DEFAULT_METADATA_MODEL = "ibm/granite-4-h-tiny"
 DEFAULT_LOG_LEVEL = "INFO"
+DEFAULT_UNSPLASH_TIMEOUT = 10.0
+UNSPLASH_UTM_SOURCE = "aem_magazine"
 
 LOG_LEVELS = {
     "DEBUG": logging.DEBUG,
@@ -109,6 +111,14 @@ class Settings:
     generation_retries: int = DEFAULT_GENERATION_RETRIES
     check_timeout: float = DEFAULT_CHECK_TIMEOUT
     log_level: int = logging.INFO
+    unsplash_access_key: str = ""
+    unsplash_timeout: float = DEFAULT_UNSPLASH_TIMEOUT
+    unsplash_cache_dir: Path | None = None
+
+    @property
+    def resolved_unsplash_cache_dir(self) -> Path:
+        """Directory for Unsplash search-response caching."""
+        return self.unsplash_cache_dir or (self.data_dir / "cache" / "unsplash")
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -139,6 +149,19 @@ class Settings:
         check_timeout = _env_float("AEM_CHECK_TIMEOUT")
         if check_timeout is not None and check_timeout <= 0:
             raise ValueError("AEM_CHECK_TIMEOUT must be greater than zero")
+
+        unsplash_timeout = _env_float("AEM_UNSPLASH_TIMEOUT")
+        if unsplash_timeout is not None and unsplash_timeout <= 0:
+            raise ValueError(
+                "AEM_UNSPLASH_TIMEOUT must be greater than zero"
+            )
+
+        unsplash_cache_raw = os.getenv("AEM_UNSPLASH_CACHE_DIR", "").strip()
+        unsplash_cache_dir = (
+            Path(unsplash_cache_raw).expanduser().resolve()
+            if unsplash_cache_raw
+            else None
+        )
 
         return cls(
             data_dir=data_dir,
@@ -172,6 +195,15 @@ class Settings:
             ),
             check_timeout=check_timeout or DEFAULT_CHECK_TIMEOUT,
             log_level=_env_log_level(),
+            unsplash_access_key=os.getenv(
+                "AEM_UNSPLASH_ACCESS_KEY", ""
+            ).strip(),
+            unsplash_timeout=(
+                DEFAULT_UNSPLASH_TIMEOUT
+                if unsplash_timeout is None
+                else unsplash_timeout
+            ),
+            unsplash_cache_dir=unsplash_cache_dir,
         )
 
     def ensure_layout(self) -> None:

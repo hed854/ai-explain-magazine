@@ -7,6 +7,7 @@ from unittest.mock import patch
 
 from aem.config import (
     DEFAULT_BASE_URL,
+    DEFAULT_UNSPLASH_TIMEOUT,
     Settings,
     _env_int,
     _env_log_level,
@@ -81,6 +82,40 @@ class ConfigTests(unittest.TestCase):
         with patch.dict(os.environ, {"AEM_GENERATION_RETRIES": "lots"}):
             with self.assertRaises(ValueError):
                 _env_int("AEM_GENERATION_RETRIES")
+
+    def test_unsplash_settings_from_env(self) -> None:
+        with patch.dict(
+            os.environ,
+            {
+                "AEM_UNSPLASH_ACCESS_KEY": "  access-key  ",
+                "AEM_UNSPLASH_TIMEOUT": "12.5",
+                "AEM_UNSPLASH_CACHE_DIR": "cache/unsplash",
+            },
+        ):
+            settings = Settings.from_env()
+        self.assertEqual(settings.unsplash_access_key, "access-key")
+        self.assertEqual(settings.unsplash_timeout, 12.5)
+        self.assertTrue(
+            str(settings.unsplash_cache_dir).endswith("cache\\unsplash")
+            or str(settings.unsplash_cache_dir).endswith("cache/unsplash")
+        )
+
+    def test_unsplash_timeout_must_be_positive(self) -> None:
+        with patch.dict(os.environ, {"AEM_UNSPLASH_TIMEOUT": "0"}):
+            with self.assertRaises(ValueError):
+                Settings.from_env()
+
+    def test_unsplash_cache_dir_defaults_to_data_dir(self) -> None:
+        with patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("AEM_UNSPLASH_CACHE_DIR", None)
+            settings = Settings.from_env()
+        self.assertEqual(
+            settings.resolved_unsplash_cache_dir,
+            settings.data_dir / "cache" / "unsplash",
+        )
+
+    def test_unsplash_defaults(self) -> None:
+        self.assertEqual(DEFAULT_UNSPLASH_TIMEOUT, 10.0)
 
 
 if __name__ == "__main__":

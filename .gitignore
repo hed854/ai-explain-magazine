@@ -7,3 +7,4 @@ __pycache__/
 data/aem.db
 data/aem.db-*
 data/library/
+data/cache/

@@ -48,7 +48,10 @@ VRAM machine.
 - LM Studio (or any OpenAI-compatible endpoint) serving:
   - an interviewer model such as IBM Granite,
   - a writer model such as Gemma 12B QAT.
-- No internet access is required by the app itself.
+- No internet access is required by the app itself, except for the optional
+  Unsplash photo search used by the HTML edition. Without an Unsplash Access
+  Key, the HTML edition still builds with local images or designed
+  placeholders.
 
 ## Installation
 
@@ -102,6 +105,9 @@ python -m aem generate issue --dry-run
 
 # 5. Run the full pipeline.
 python -m aem generate issue
+
+# 6. Publish the HTML5 edition next to the Markdown (no model calls).
+python -m aem generate html
 ```
 
 The final issue is written to:
@@ -109,6 +115,8 @@ The final issue is written to:
 ```
 data/library/<magazine-slug>/<issue-number>/
 ├── issue-001.md      # final Markdown magazine
+├── issue-001.html    # HTML5 edition (after generate html)
+├── assets/           # portraits, credits, optional local images
 └── generation.log    # generation log (recreated on each run)
 ```
 
@@ -125,6 +133,7 @@ data/library/<magazine-slug>/<issue-number>/
 | `python -m aem delete issue` | Delete an issue's database rows and working directory, after a warning. |
 | `python -m aem delete magazine` | Delete a magazine, all its issues from the database and the whole directory, after a big warning. |
 | `python -m aem generate issue` | Run the mapper, each article's step chain sequentially, then the reducer. |
+| `python -m aem generate html` | Build `issue-NNN.html` and `assets/` from an existing Markdown issue; no model calls. |
 | `python -m aem generate issue --dry-run` | Run only the mapper and print the consolidated article prompts. Writes no file and changes nothing in the database. |
 | `python -m aem self-check` | Read `.env`, query the LM Studio `/models` endpoint, verify the configured models, prompt catalogs and database. Exits non-zero on errors. |
 
@@ -193,7 +202,12 @@ level applies to that file and to the Rich console output.
   name; the file content is the voice prompt. Empty files are ignored.
 - **Format prompts**: `data/formats/<name>.md`. Same rules as authors.
 - Generated Markdown is **not** stored in SQLite. Article prompts, topics,
-  sources, chosen authors and formats are stored in SQLite.
+  sources, chosen authors and formats are stored in SQLite. The HTML edition
+  and image credits are filesystem artifacts as well.
+- **HTML edition**: `issue-NNN.html` and `assets/` live in the issue directory.
+  `assets/credits.json` records the selected Unsplash photos and their
+  attribution; `assets/portraits/` contains copied author portraits. Optional
+  local overrides are `assets/cover.*` and `assets/article-NN.*`.
 - **Author profiles**: stable fake display names, inferred sex and portrait
   paths per author voice, stored in the `author_profiles` table so they never
   change between issues.
@@ -203,7 +217,97 @@ level applies to that file and to the Rich console output.
   `<name>-02.png` for female. The catalog loader ignores images.
 
 Storage paths can be overridden with `AEM_DATA_DIR`, `AEM_LIBRARY_DIR`,
-`AEM_AUTHORS_DIR`, `AEM_FORMATS_DIR` and `AEM_DB_PATH`.
+`AEM_AUTHORS_DIR`, `AEM_FORMATS_DIR` and `AEM_DB_PATH`. Unsplash search
+responses are cached under `AEM_UNSPLASH_CACHE_DIR` (default
+`<data>/cache/unsplash`).
+
+## HTML5 edition
+
+`python -m aem generate html` publishes an HTML5 reader next to the
+Markdown issue:
+
+```text
+data/library/<magazine-slug>/<NNN>/
+├── issue-001.md
+├── issue-001.html
+└── assets/
+    ├── credits.json
+    ├── portraits/
+    │   └── portrait-01.png
+    └── cover.jpg, article-01.jpg   # optional local overrides
+```
+
+The HTML uses a modern-minimal page layout:
+
+- a full-page cover with the magazine name, issue number and article list;
+- a contents page with subtitles, bylines and page numbers;
+- an illustrated opener for each article, with the author portrait, byline and
+  blurb;
+- measured body pages with running heads and page numbers;
+- inline `$...$` and block `$$...$$` LaTeX converted server-side to MathML;
+- fenced code blocks highlighted server-side with Pygments;- two-page spreads on desktop, single pages on mobile, keyboard/arrow/swipe
+  navigation, a contents jump, fullscreen, and **Save as PDF** with one
+  magazine page per A4 PDF page.
+
+CSS and JavaScript are inline, so the edition opens directly from `file://`
+without a server. MathML and Pygments styling are generated locally; no
+KaTeX/MathJax CDN or external font is required. Stock photos are the only
+resource that needs a network connection unless you provide local overrides.
+Math delimiters should be compact (`$t_2$`, not `$ t_2 $`) so currency amounts
+such as `$5` and `$10` stay literal.
+
+Click **PDF** in the controls (or press `P`) and choose “Save as PDF” in the
+browser print dialog. The print edition maps each paginated magazine page to
+exactly one A4 PDF page; it does not re-paginate or include the two-page spread
+as a single sheet.
+
+### Unsplash
+
+The optional Unsplash integration uses the public search API:
+
+```dotenv
+AEM_UNSPLASH_ACCESS_KEY=your-access-key
+# AEM_UNSPLASH_TIMEOUT=10
+# AEM_UNSPLASH_CACHE_DIR=data/cache/unsplash
+```
+
+Only the **Access Key** is needed. The Secret Key is for OAuth flows and should
+not be placed in this project. Unsplash's API guidelines require the app to:
+
+- hotlink the image URLs returned by the API (the edition never copies Unsplash
+  photos into `assets/`);
+- trigger each selected photo's download endpoint;
+- credit the photographer and Unsplash with UTM links.
+
+Those credits appear on the cover, beside each illustration and in the
+colophon. Search responses are cached for 24 hours under
+`data/cache/unsplash/`. Demo applications are limited to 50 requests/hour;
+`credits.json` prevents repeated searches when you rebuild the same issue.
+
+If the key is missing, rejected, rate-limited or the network is down, the
+edition is still published with designed placeholders. Use
+`python -m aem generate html --no-images` to skip Unsplash deliberately.
+
+### Local image overrides
+
+To make an issue fully offline, download images yourself from Unsplash (or use
+your own) and place them at:
+
+```text
+assets/cover.jpg
+assets/article-01.jpg
+assets/article-02.png
+```
+
+The renderer prefers these files over Unsplash for the matching slot. Supported
+extensions are `.jpg`, `.jpeg`, `.png`, `.webp` and `.avif`.
+
+### Rebuilding
+
+Re-run `generate html` after changing the template or adding overrides. It
+reuses the photo URLs in `assets/credits.json`; pass `--refresh-images` to
+search Unsplash again, or `--cover-query "..."` to choose a different cover
+topic. Rebuilding never calls an LLM.
 
 ## Article prompt consolidation
 
@@ -297,7 +401,9 @@ They cover migrations, storage, prompt consolidation, issue/article
 transactions, cascade deletion, random mapper draws, format exhaustion,
 interviewer routing, per-article step ordering, research-to-writer handoff,
 metadata pass-through, dry-run behavior, linear ordering, reducer
-concatenation, log-level filtering, status transitions and failure handling.
+concatenation, log-level filtering, status transitions, failure handling,
+HTML article parsing and escaping, image fallbacks, local overrides, and the
+Unsplash search/cache/attribution client.
 
 ## Docker
 

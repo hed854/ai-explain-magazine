@@ -33,6 +33,31 @@ class CliTests(unittest.TestCase):
             with self.assertRaises(SystemExit):
                 parser.parse_args(["new"])
 
+    def test_parser_wires_generate_html(self) -> None:
+        parser = build_parser()
+        args = parser.parse_args(["generate", "html"])
+        self.assertEqual(args.handler.__name__, "cmd_generate_html")
+        self.assertFalse(args.no_images)
+        self.assertFalse(args.refresh_images)
+        self.assertIsNone(args.cover_query)
+        self.assertFalse(args.open)
+
+        args = parser.parse_args(
+            [
+                "generate",
+                "html",
+                "--no-images",
+                "--refresh-images",
+                "--cover-query",
+                "quantum computing",
+                "--open",
+            ]
+        )
+        self.assertTrue(args.no_images)
+        self.assertTrue(args.refresh_images)
+        self.assertEqual(args.cover_query, "quantum computing")
+        self.assertTrue(args.open)
+
     def test_split_list(self) -> None:
         self.assertEqual(
             _split_list("alpha, beta; alpha\ngamma"),

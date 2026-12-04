@@ -66,6 +66,14 @@ class Issue:
         return self.directory / f"issue-{self.number:03d}.md"
 
     @property
+    def html_path(self) -> Path:
+        return self.directory / f"issue-{self.number:03d}.html"
+
+    @property
+    def assets_dir(self) -> Path:
+        return self.directory / "assets"
+
+    @property
     def log_path(self) -> Path:
         return self.directory / "generation.log"
 

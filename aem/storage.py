@@ -50,3 +50,19 @@ def write_text_atomic(path: Path, content: str) -> None:
     temporary = path.with_name(path.name + ".tmp")
     temporary.write_text(content, encoding="utf-8", newline="\n")
     os.replace(temporary, path)
+
+
+def write_bytes_atomic(path: Path, content: bytes) -> None:
+    """Write binary data via a temporary file and an atomic replace."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_name(path.name + ".tmp")
+    temporary.write_bytes(content)
+    os.replace(temporary, path)
+
+
+def copy_file_atomic(source: Path, destination: Path) -> None:
+    """Copy a file through a temporary path so readers never see a partial copy."""
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    temporary = destination.with_name(destination.name + ".tmp")
+    shutil.copyfile(source, temporary)
+    os.replace(temporary, destination)
