@@ -298,6 +298,91 @@ class PipelineTests(unittest.IsolatedAsyncioTestCase):
             [1, 2],
         )
 
+    @staticmethod
+    def _plan_for(format_name: str):
+        def plan(request: PlanRequest) -> MagazinePlan:
+            return MagazinePlan(
+                title="Test issue",
+                articles=[
+                    PlannedArticle(
+                        index=article.position,
+                        topic=f"Topic {article.position}",
+                        keywords=["alpha"],
+                        author="it-teacher",
+                        format=format_name,
+                    )
+                    for article in request.articles
+                ],
+            )
+
+        return plan
+
+    async def test_disabled_format_is_not_passed_to_mapper(self) -> None:
+        self.db.disable_format("terminology")
+        mapper = RecordingMapper(
+            plan_factory=self._plan_for("deep-dive")
+        )
+
+        await self.pipeline(
+            mapper, RecordingWriter(), RecordingReducer()
+        ).dry_run(self.magazine, self.issue)
+
+        formats = {item.name for item in mapper.requests[0].formats}
+        self.assertEqual(formats, {"deep-dive", "interview"})
+
+    async def test_all_formats_disabled_fails_before_mapper(self) -> None:
+        for name in self.formats:
+            self.db.disable_format(name)
+        mapper = RecordingMapper(
+            plan_factory=self._plan_for("deep-dive")
+        )
+
+        with self.assertRaises(PipelineError) as raised:
+            await self.pipeline(
+                mapper, RecordingWriter(), RecordingReducer()
+            ).dry_run(self.magazine, self.issue)
+
+        self.assertIn(
+            "All article formats are disabled", str(raised.exception)
+        )
+        self.assertEqual(mapper.requests, [])
+
+    async def test_insufficient_enabled_formats_fails_before_mapper(
+        self,
+    ) -> None:
+        self.db.disable_format("terminology")
+        self.db.disable_format("interview")
+        mapper = RecordingMapper(
+            plan_factory=self._plan_for("deep-dive")
+        )
+
+        with self.assertRaises(PipelineError) as raised:
+            await self.pipeline(
+                mapper, RecordingWriter(), RecordingReducer()
+            ).dry_run(self.magazine, self.issue)
+
+        self.assertIn(
+            "only 1 enabled format", str(raised.exception)
+        )
+        self.assertEqual(mapper.requests, [])
+
+    async def test_custom_mapper_cannot_choose_disabled_format(
+        self,
+    ) -> None:
+        self.db.disable_format("terminology")
+        mapper = RecordingMapper(
+            plan_factory=self._plan_for("terminology")
+        )
+
+        with self.assertRaises(PipelineError) as raised:
+            await self.pipeline(
+                mapper, RecordingWriter(), RecordingReducer()
+            ).dry_run(self.magazine, self.issue)
+
+        self.assertIn(
+            "disabled or unknown format", str(raised.exception)
+        )
+
     async def test_generate_logs_step_durations(self) -> None:
         stream = io.StringIO()
         logger = logging.getLogger(f"tests.timing.{id(self)}")

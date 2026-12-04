@@ -27,6 +27,18 @@ class CliTests(unittest.TestCase):
         self.assertEqual(args.handler.__name__, "cmd_self_check")
         self.assertEqual(args.timeout, 2.5)
 
+    def test_parser_wires_format_enable_disable(self) -> None:
+        parser = build_parser()
+        args = parser.parse_args(
+            ["disable", "format", "--name", "terminology"]
+        )
+        self.assertEqual(args.handler.__name__, "cmd_disable_format")
+        self.assertEqual(args.name, "terminology")
+
+        args = parser.parse_args(["enable", "format"])
+        self.assertEqual(args.handler.__name__, "cmd_enable_format")
+        self.assertIsNone(args.name)
+
     def test_parser_requires_objects(self) -> None:
         parser = build_parser()
         with contextlib.redirect_stderr(io.StringIO()):

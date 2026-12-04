@@ -560,27 +560,167 @@ def cmd_list_authors(args: argparse.Namespace, console: Console) -> int:
 
 
 def cmd_list_formats(args: argparse.Namespace, console: Console) -> int:
-    settings = Settings.from_env()
-    settings.ensure_layout()
-    formats = load_formats(settings.formats_dir)
-    if not formats:
+    settings, db = _open_app()
+    try:
+        formats = load_formats(settings.formats_dir)
+        if not formats:
+            console.print(
+                f"No format prompts found in {settings.formats_dir}. "
+                "Add Markdown or text files there (filename = format name)."
+            )
+            return 0
+
+        disabled = db.list_disabled_formats()
+        disabled_by_key = {
+            name.casefold(): (name, disabled_at)
+            for name, disabled_at in disabled.items()
+        }
+        format_keys = {item.name.casefold() for item in formats.values()}
+
+        table = Table(
+            title=Text(f"Article format prompts ({settings.formats_dir})"),
+            show_lines=True,
+            header_style="bold cyan",
+        )
+        table.add_column("Name", style="bold")
+        table.add_column("Status")
+        table.add_column("Disabled at", overflow="fold")
+        table.add_column("Prompt", overflow="fold")
+        for article_format in formats.values():
+            key = article_format.name.casefold()
+            if key in disabled_by_key:
+                status = Text("disabled", style="yellow")
+                disabled_at = Text(disabled_by_key[key][1])
+            else:
+                status = Text("enabled", style="green")
+                disabled_at = Text("-", style="dim")
+            table.add_row(
+                Text(article_format.name),
+                status,
+                disabled_at,
+                Text(article_format.prompt),
+            )
+        console.print(table)
+
+        missing = sorted(
+            (
+                name
+                for key, (name, _) in disabled_by_key.items()
+                if key not in format_keys
+            ),
+            key=str.casefold,
+        )
+        if missing:
+            console.print(
+                Text(
+                    "Disabled entries with no current prompt file: "
+                    + ", ".join(missing),
+                    style="dim",
+                )
+            )
+        return 0
+    finally:
+        db.close()
+
+
+# -- enable / disable formats ----------------------------------------------
+
+
+def _resolve_format_name(
+    requested: str | None,
+    choices: list[str],
+    prompt: str,
+    console: Console,
+) -> str:
+    if requested is None:
+        return Prompt.ask(prompt, choices=choices, console=console)
+    match = next(
+        (
+            name
+            for name in choices
+            if name.casefold() == requested.casefold()
+        ),
+        None,
+    )
+    if match is None:
+        raise CliError(
+            f"Format {requested!r} is not in the current list of choices."
+        )
+    return match
+
+
+def cmd_disable_format(args: argparse.Namespace, console: Console) -> int:
+    settings, db = _open_app()
+    try:
+        formats = load_formats(settings.formats_dir)
+        if not formats:
+            raise CliError(
+                f"No format prompts found in {settings.formats_dir}."
+            )
+        disabled = {
+            name.casefold() for name in db.disabled_format_names()
+        }
+        enabled = [
+            item.name
+            for item in formats.values()
+            if item.name.casefold() not in disabled
+        ]
+        if not enabled:
+            console.print("All formats are already disabled.")
+            return 0
+
+        name = _resolve_format_name(
+            getattr(args, "name", None),
+            enabled,
+            "Format to disable",
+            console,
+        )
+        db.disable_format(name)
         console.print(
-            f"No format prompts found in {settings.formats_dir}. "
-            "Add Markdown or text files there (filename = format name)."
+            Panel(
+                Text(
+                    f"Format {name!r} is now disabled.\n\n"
+                    "The mapper will not draw it for any magazine. "
+                    "Use `python -m aem enable format` to restore it."
+                ),
+                title="Format disabled",
+                border_style="yellow",
+            )
         )
         return 0
+    finally:
+        db.close()
 
-    table = Table(
-        title=Text(f"Article format prompts ({settings.formats_dir})"),
-        show_lines=True,
-        header_style="bold cyan",
-    )
-    table.add_column("Name", style="bold")
-    table.add_column("Prompt", overflow="fold")
-    for article_format in formats.values():
-        table.add_row(Text(article_format.name), Text(article_format.prompt))
-    console.print(table)
-    return 0
+
+def cmd_enable_format(args: argparse.Namespace, console: Console) -> int:
+    settings, db = _open_app()
+    try:
+        disabled = db.list_disabled_formats()
+        if not disabled:
+            console.print("No formats are currently disabled.")
+            return 0
+
+        names = sorted(disabled, key=str.casefold)
+        name = _resolve_format_name(
+            getattr(args, "name", None),
+            names,
+            "Format to enable",
+            console,
+        )
+        db.enable_format(name)
+        console.print(
+            Panel(
+                Text(
+                    f"Format {name!r} is enabled again.\n\n"
+                    "The mapper can draw it for future generation runs."
+                ),
+                title="Format enabled",
+                border_style="green",
+            )
+        )
+        return 0
+    finally:
+        db.close()
 
 
 # -- delete ----------------------------------------------------------------
@@ -940,6 +1080,40 @@ def build_parser() -> argparse.ArgumentParser:
         "issue", help="Delete an issue from the database and the filesystem."
     )
     delete_issue.set_defaults(handler=cmd_delete_issue)
+
+    disable = commands.add_parser(
+        "disable", help="Temporarily disable a catalog entry."
+    )
+    disable_commands = disable.add_subparsers(
+        dest="object", required=True
+    )
+    disable_format = disable_commands.add_parser(
+        "format",
+        help="Disable an article format for mapper draws.",
+    )
+    disable_format.add_argument(
+        "--name",
+        default=None,
+        help="Format name; omit for interactive selection.",
+    )
+    disable_format.set_defaults(handler=cmd_disable_format)
+
+    enable = commands.add_parser(
+        "enable", help="Re-enable a temporarily disabled catalog entry."
+    )
+    enable_commands = enable.add_subparsers(
+        dest="object", required=True
+    )
+    enable_format = enable_commands.add_parser(
+        "format",
+        help="Enable a disabled article format for mapper draws.",
+    )
+    enable_format.add_argument(
+        "--name",
+        default=None,
+        help="Format name; omit for interactive selection.",
+    )
+    enable_format.set_defaults(handler=cmd_enable_format)
 
     generate = commands.add_parser(
         "generate", help="Run the agent pipeline."

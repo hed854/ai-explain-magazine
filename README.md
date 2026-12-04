@@ -135,7 +135,9 @@ data/library/<magazine-slug>/<issue-number>/
 | `python -m aem list magazines` | Show each magazine, its prompt file and its editorial prompt. |
 | `python -m aem list issues` | Show issue number, status, working directory, sources, chosen authors and formats. |
 | `python -m aem list authors` | Show the author prompt catalog. |
-| `python -m aem list formats` | Show the article format prompt catalog. |
+| `python -m aem list formats` | Show the article format prompt catalog, including enabled/disabled status. |
+| `python -m aem disable format` | Temporarily disable a format for all magazines; the mapper will not draw it. |
+| `python -m aem enable format` | Re-enable a disabled format. |
 | `python -m aem delete issue` | Delete an issue's database rows and working directory, after a warning. |
 | `python -m aem delete magazine` | Delete a magazine, all its issues from the database and the whole directory, after a big warning. |
 | `python -m aem generate issue` | Run the mapper, each article's step chain sequentially (research, writing, metadata), then the reducer. |
@@ -232,6 +234,10 @@ level applies to that file and to the Rich console output.
 - **Author prompts**: `data/authors/<name>.md`. The filename stem is the author
   name; the file content is the voice prompt. Empty files are ignored.
 - **Format prompts**: `data/formats/<name>.md`. Same rules as authors.
+- **Disabled formats**: stored in the `disabled_formats` SQLite table. They
+  stay in the catalog and are shown by `list formats`, but the mapper never
+  draws them. Disabling is global and temporary; it affects future generation
+  runs only.
 - Generated Markdown is **not** stored in SQLite. Article prompts, topics,
   sources, chosen authors and formats are stored in SQLite. The HTML edition
   and image credits are filesystem artifacts as well.

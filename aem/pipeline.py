@@ -498,6 +498,34 @@ class MagazinePipeline:
                 f"Issue #{issue.number} has no articles; delete and recreate it."
             )
 
+        disabled = {
+            name.casefold() for name in self._db.disabled_format_names()
+        }
+        enabled_formats = tuple(
+            sorted(
+                (
+                    item
+                    for item in self._formats.values()
+                    if item.name.casefold() not in disabled
+                ),
+                key=lambda item: item.name,
+            )
+        )
+        if not enabled_formats:
+            raise PipelineError(
+                "All article formats are disabled. Enable one with: "
+                "python -m aem enable format"
+            )
+        if len(articles) > len(enabled_formats):
+            names = ", ".join(item.name for item in enabled_formats)
+            raise PipelineError(
+                f"Issue #{issue.number} has {len(articles)} articles but only "
+                f"{len(enabled_formats)} enabled format(s) available "
+                f"({names}). Enable another format with "
+                "`python -m aem enable format` or reduce the number of "
+                "articles."
+            )
+
         magazine_prompt = magazine.read_prompt()
         request = PlanRequest(
             magazine_name=magazine.name,
@@ -514,9 +542,7 @@ class MagazinePipeline:
             authors=tuple(
                 sorted(self._authors.values(), key=lambda author: author.name)
             ),
-            formats=tuple(
-                sorted(self._formats.values(), key=lambda item: item.name)
-            ),
+            formats=enabled_formats,
         )
         return articles, request
 
@@ -542,18 +568,24 @@ class MagazinePipeline:
                 f"{sorted(by_position)} instead of {sorted(expected)}."
             )
 
+        available_formats = {
+            item.name.casefold(): item for item in request.formats
+        }
         entries: list[_PlanEntry] = []
         for article in articles:
             planned = by_position[article.position]
             author = self._authors.get(planned.author)
-            article_format = self._formats.get(planned.format)
+            article_format = available_formats.get(
+                planned.format.casefold()
+            )
             if author is None:
                 raise PipelineError(
                     f"Mapper chose unknown author {planned.author!r}."
                 )
             if article_format is None:
                 raise PipelineError(
-                    f"Mapper chose unknown format {planned.format!r}."
+                    f"Mapper chose disabled or unknown format "
+                    f"{planned.format!r}."
                 )
 
             keywords = tuple(

@@ -131,6 +131,18 @@ MIGRATIONS: tuple[Migration, ...] = (
             """,
         ),
     ),
+    Migration(
+        version=4,
+        name="disabled formats",
+        statements=(
+            """
+            CREATE TABLE IF NOT EXISTS disabled_formats (
+                name TEXT PRIMARY KEY COLLATE NOCASE,
+                disabled_at TEXT NOT NULL
+            )
+            """,
+        ),
+    ),
 )
 
 
@@ -433,6 +445,53 @@ class Database:
             len(rows),
         )
         return [self._row_to_article(row) for row in rows]
+
+    # -- format settings ---------------------------------------------------
+
+    def disable_format(self, name: str) -> None:
+        logger.debug("SQL: disable format %r", name)
+        with self._conn:
+            self._conn.execute(
+                """
+                INSERT INTO disabled_formats(name, disabled_at)
+                VALUES (?, ?)
+                ON CONFLICT(name) DO UPDATE SET
+                    disabled_at = excluded.disabled_at
+                """,
+                (name, utc_now()),
+            )
+
+    def enable_format(self, name: str) -> None:
+        logger.debug("SQL: enable format %r", name)
+        with self._conn:
+            self._conn.execute(
+                "DELETE FROM disabled_formats "
+                "WHERE name = ? COLLATE NOCASE",
+                (name,),
+            )
+
+    def is_format_disabled(self, name: str) -> bool:
+        row = self._conn.execute(
+            "SELECT 1 FROM disabled_formats "
+            "WHERE name = ? COLLATE NOCASE",
+            (name,),
+        ).fetchone()
+        return row is not None
+
+    def disabled_format_names(self) -> set[str]:
+        rows = self._conn.execute(
+            "SELECT name FROM disabled_formats ORDER BY name COLLATE NOCASE"
+        ).fetchall()
+        return {str(row["name"]) for row in rows}
+
+    def list_disabled_formats(self) -> dict[str, str]:
+        rows = self._conn.execute(
+            "SELECT name, disabled_at FROM disabled_formats "
+            "ORDER BY name COLLATE NOCASE"
+        ).fetchall()
+        return {
+            str(row["name"]): str(row["disabled_at"]) for row in rows
+        }
 
     # -- author profiles ---------------------------------------------------
 
