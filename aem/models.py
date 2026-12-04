@@ -205,7 +205,7 @@ class AuthorProfile:
     """Stable byline identity cached for one author voice.
 
     ``author_key`` is the internal catalog name (the author prompt file
-    stem, e.g. ``jaded-critic``); ``display_name`` is the fake human name
+    stem, e.g. ``detective``); ``display_name`` is the fake human name
     shown to readers; ``sex`` and ``portrait`` select the matching image.
     ``blurb`` is a legacy column kept for database compatibility; per-article
     blurbs live in ``ArticleMetadata``.

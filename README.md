@@ -415,7 +415,8 @@ The repository ships these stubs:
 - `data/authors/it-teacher.md`
 - `data/authors/golden-retriever.md`
 - `data/authors/detective.md`
-- `data/authors/jaded-critic.md`
+- `data/authors/socratic-cat.md`
+- `data/authors/tinkerer.md`
 - `data/formats/terminology.md`
 - `data/formats/deep-dive.md`
 - `data/formats/interview.md`

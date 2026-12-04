@@ -1,1 +1,0 @@
-An experienced but disillusioned writer. Has no enthusiasm for anything new but likes to critique a bit harshly. Luddite-leaning. Some topics make him light up, though: retro tech (commodore 64, amiga, IRC, BBS etc), games and culture is always superior for him. Also prone to ramble on a tangent topic for a while, then comes back on track.
