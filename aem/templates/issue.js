@@ -50,8 +50,9 @@
     section.dataset.pageInArticle = String(pageInArticle);
 
     const head = createElement("div", "running-head");
+    const issueLabel = book.dataset.issueLabel || "Issue";
     head.appendChild(createElement("span", "", magazine));
-    head.appendChild(createElement("span", "", `Issue ${issue}`));
+    head.appendChild(createElement("span", "", `${issueLabel} ${issue}`));
 
     const content = createElement("div", "page-content");
     const number = createElement("div", "page-number");

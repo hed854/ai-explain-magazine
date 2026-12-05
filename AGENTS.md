@@ -19,7 +19,7 @@ mapper (deterministic)
   -> ...
   -> reducer (deterministic)
   -> data/library/<magazine-slug>/<NNN>/issue-NNN.md
-  -> `generate html` -> issue-NNN.html + assets/
+  -> `generate html` -> index.html + assets/
 ```
 
 Everything is stored on the local filesystem / SQLite. The app itself needs no
@@ -95,7 +95,7 @@ python -m unittest discover -s tests -v
 | `python -m aem generate issue` | Run the full pipeline. |
 | `python -m aem generate issue --dry-run` | Run only the mapper and print consolidated prompts; writes nothing. |
 | `python -m aem generate issue --skip-check` | Skip the LM Studio reachability preflight. |
-| `python -m aem generate html` | Build `issue-NNN.html` from an existing issue; no LLM calls. |
+| `python -m aem generate html` | Build `index.html` from an existing issue; no LLM calls. |
 | `python -m aem generate html --no-images` | Skip Unsplash; use local overrides or placeholders. |
 | `python -m aem generate html --refresh-images` | Search Unsplash again instead of reusing credits. |
 | `python -m aem generate html --cover-query "..."` | Override the automatic cover search. |
@@ -124,7 +124,7 @@ python -m unittest discover -s tests -v
 | `aem/logging_setup.py` | Rich console + per-issue file logging. |
 | `aem/self_check.py` | Configuration, storage, LM Studio, catalogs, database, HTML templates and Unsplash checks. |
 | `aem/unsplash.py` | Unsplash search, 24 h response cache, photo picker, download trigger, attribution URLs. |
-| `aem/html_magazine.py` | Parses assembled Markdown, prepares assets/credits, renders and publishes `issue-NNN.html`. |
+| `aem/html_magazine.py` | Parses assembled Markdown, prepares assets/credits, renders and publishes `index.html`. |
 | `aem/templates/issue.css`, `aem/templates/issue.js` | Inline magazine styling and flipbook/pagination runtime. |
 | `tests/` | `unittest` suites using fake agents; no network. |
 | `capture_server.py`, `debug/` | Local debugging tools for capturing/replaying LM Studio requests. Not runtime code. |
@@ -201,7 +201,7 @@ not an agent. It reads `issue-NNN.md`, loads the article rows and
 reducer's portrait/byline/blurb block, and renders the HTML edition. Inline
 `$...$` and block `$$...$$` LaTeX are converted to MathML with
 `latex2mathml`; fenced code blocks are highlighted with Pygments. It writes
-`issue-NNN.html`, copies author portraits into `assets/portraits/`, and writes
+`index.html`, copies author portraits into `assets/portraits/`, and writes
 `assets/credits.json`. Article image queries use two randomly selected
 keywords plus the article topic; localized titles are not used. The cover
 query uses two random keywords per article. Unsplash images are hotlinked
@@ -225,7 +225,7 @@ data/
     ├── magazine.md                # editorial prompt, read fresh at each generation
     └── <NNN>/
         ├── issue-NNN.md           # final Markdown (not in DB)
-        ├── issue-NNN.html         # HTML5 edition (after generate html)
+        ├── index.html             # HTML5 edition (after generate html)
         ├── research-NN.md         # per-article URL summaries (if URLs supplied)
         ├── assets/
         │   ├── credits.json       # Unsplash/local image credits
@@ -235,7 +235,7 @@ data/
 ```
 
 - The HTML publisher parses `issue-NNN.md` and reads `article_metadata`; it
-  never regenerates content. It writes `issue-NNN.html` and `assets/credits.json`
+  never regenerates content. It writes `index.html` and `assets/credits.json`
   atomically. Unsplash photos are hotlinked, not stored.
 - HTML publication is a separate command. `generate issue` must not publish it
   implicitly.

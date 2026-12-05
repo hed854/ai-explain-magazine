@@ -74,7 +74,7 @@ class Issue:
 
     @property
     def html_path(self) -> Path:
-        return self.directory / f"issue-{self.number:03d}.html"
+        return self.directory / "index.html"
 
     @property
     def assets_dir(self) -> Path:
