@@ -46,10 +46,10 @@ class DatabaseTests(unittest.TestCase):
         )
 
     def test_migration_is_applied_once(self) -> None:
-        self.assertEqual(self.db.schema_version, 4)
+        self.assertEqual(self.db.schema_version, 5)
         self.db.close()
         self.db = Database(self.root / "aem.db")
-        self.assertEqual(self.db.schema_version, 4)
+        self.assertEqual(self.db.schema_version, 5)
 
     def test_magazine_roundtrip_and_case_insensitive_lookup(self) -> None:
         magazine = self._magazine()
@@ -58,6 +58,23 @@ class DatabaseTests(unittest.TestCase):
         self.assertTrue(self.db.slug_exists("ai-explain-magazine"))
         self.assertFalse(self.db.slug_exists("other"))
         self.assertEqual(self.db.list_magazines(), [magazine])
+
+    def test_magazine_language_defaults_and_roundtrips(self) -> None:
+        magazine = self._magazine()
+        self.assertEqual(magazine.language, "en")
+
+        fr_directory = self.root / "library" / "magazine-fr"
+        fr_directory.mkdir(parents=True)
+        french = self.db.create_magazine(
+            "Magazine FR", "magazine-fr", fr_directory, language="fr"
+        )
+        self.assertEqual(french.language, "fr")
+        self.assertEqual(
+            self.db.get_magazine(french.id).language, "fr"
+        )
+        self.assertEqual(
+            self.db.find_magazine("Magazine FR").language_name, "French"
+        )
 
     def test_issue_articles_and_plan(self) -> None:
         magazine = self._magazine()

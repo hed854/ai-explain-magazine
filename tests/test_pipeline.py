@@ -298,6 +298,41 @@ class PipelineTests(unittest.IsolatedAsyncioTestCase):
             [1, 2],
         )
 
+    async def test_french_magazine_language_reaches_all_steps(self) -> None:
+        magazine_dir = self.library / "magazine-fr"
+        magazine_dir.mkdir()
+        (magazine_dir / "magazine.md").write_text(
+            "magazine français", encoding="utf-8"
+        )
+        magazine = self.db.create_magazine(
+            "Magazine FR", "magazine-fr", magazine_dir, language="fr"
+        )
+        issue_dir = magazine_dir / "001"
+        issue_dir.mkdir()
+        issue = self.db.create_issue(
+            magazine.id,
+            1,
+            issue_dir,
+            [ArticleSource(keywords=("sujet",))],
+        )
+        mapper = RecordingMapper()
+        writer = RecordingWriter()
+        metadata = RecordingMetadata()
+        reducer = RecordingReducer()
+
+        await self.pipeline(
+            mapper, writer, reducer, metadata=metadata
+        ).generate(magazine, issue)
+
+        self.assertEqual(mapper.requests[0].language, "fr")
+        self.assertEqual(writer.requests[0].language, "fr")
+        self.assertEqual(metadata.requests[0].language, "fr")
+        self.assertEqual(reducer.requests[0].language, "fr")
+        self.assertIn(
+            "Write the finished article in French", writer.prompts[0]
+        )
+        self.assertIn("magazine français", writer.prompts[0])
+
     @staticmethod
     def _plan_for(format_name: str):
         def plan(request: PlanRequest) -> MagazinePlan:
@@ -628,7 +663,11 @@ class PipelineTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result.title, "Test issue")
         self.assertEqual(len(result.prompts), 2)
         self.assertIn("Write an article about Topic 1", result.prompts[0].prompt)
-        self.assertTrue(result.prompts[0].prompt.endswith("tech magazine\n"))
+        self.assertIn("tech magazine", result.prompts[0].prompt)
+        self.assertIn(
+            "Write the finished article in English.",
+            result.prompts[0].prompt,
+        )
         self.assertEqual(writer.prompts, [])
         self.assertEqual(reducer.requests, [])
 

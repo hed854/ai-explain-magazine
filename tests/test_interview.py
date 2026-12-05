@@ -19,10 +19,28 @@ spare time.
 **Dr. Maya Chen:** Rust combines performance with compile-time memory safety.
 """
 
+VALID_FRENCH_INTERVIEW = """\
+## Entretien avec une programmeuse Rust
+
+Maya Chen est chercheuse en systèmes et répare de vieilles stations de travail
+pendant son temps libre.
+
+**Journaliste :** Qu'est-ce qui rend Rust intéressant ?
+
+**Maya Chen :** Rust combine performance et sécurité mémoire à la compilation.
+"""
+
 
 class InterviewValidatorTests(unittest.TestCase):
     def test_valid_interview_passes(self) -> None:
         validate_interview(VALID_INTERVIEW)
+
+    def test_french_interview_passes(self) -> None:
+        validate_interview(VALID_FRENCH_INTERVIEW, language="fr")
+
+    def test_french_title_marker_is_rejected_for_english(self) -> None:
+        with self.assertRaises(InterviewValidationError):
+            validate_interview(VALID_FRENCH_INTERVIEW, language="en")
 
     def test_missing_intro_is_rejected(self) -> None:
         with self.assertRaises(InterviewValidationError) as raised:
@@ -205,6 +223,21 @@ class InterviewRetryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(
             interviewer._agent.prompts[0], interviewer._agent.prompts[1]
         )
+
+    async def test_french_interview_is_accepted_with_request_language(
+        self,
+    ) -> None:
+        interviewer = self._interviewer([VALID_FRENCH_INTERVIEW])
+        request = self._request()
+        request = WriteRequest(
+            task=request.task,
+            research=request.research,
+            language="fr",
+        )
+
+        result = await interviewer.run(request)
+
+        self.assertEqual(result.output, VALID_FRENCH_INTERVIEW)
 
     async def test_two_invalid_interviews_fail_the_article(self) -> None:
         bad = (

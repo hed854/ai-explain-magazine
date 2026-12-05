@@ -26,6 +26,7 @@ from pathlib import Path
 
 from pydantic_ai import ModelRetry
 
+from .language import DEFAULT_LANGUAGE, normalize_language
 from .schemas import ArticleMetadataOut, AuthorProfileOut
 
 _MALE_FIRST_NAMES = (
@@ -115,18 +116,25 @@ _NAME_PATTERN = re.compile(
     r"^[A-Z][A-Za-z'’-]*(?: [A-Z][A-Za-z'’-]*){1,2}$"
 )
 _PERSON_PATTERN = re.compile(
-    r"\b(i|me|my|mine|we|us|our|ours|you|your|yours)\b", re.IGNORECASE
+    r"\b(i|me|my|mine|we|us|our|ours|you|your|yours|"
+    r"j|je|me|moi|mon|ma|mes|nous|notre|nos|vous|votre|vos|"
+    r"tu|te|toi|ton|ta|tes)\b",
+    re.IGNORECASE,
 )
 _MALE_PRONOUN_PATTERN = re.compile(
-    r"\b(he|him|his|himself)\b", re.IGNORECASE
+    r"\b(he|him|his|himself|il|lui)\b", re.IGNORECASE
 )
 _FEMALE_PRONOUN_PATTERN = re.compile(
-    r"\b(she|her|hers|herself)\b", re.IGNORECASE
+    r"\b(she|her|hers|herself|elle)\b", re.IGNORECASE
 )
 _FORBIDDEN_WORDS_PATTERN = re.compile(
-    r"\b(ai|llm|language model|prompt|persona)\b", re.IGNORECASE
+    r"\b(ai|llm|language model|prompt|persona|"
+    r"ia|intelligence artificielle|modele de langage|modèle de langage)\b",
+    re.IGNORECASE,
 )
-_DIALOG_PATTERN = re.compile(r"^(?:\*\*)?(?:Q|A|Journalist|Expert)\b[^:]*:\*\*")
+_DIALOG_PATTERN = re.compile(
+    r"^(?:\*\*)?(?:Q|A|Journalist|Journaliste|Expert)\b[^:]*:\*\*"
+)
 
 
 @dataclass(frozen=True)
@@ -324,6 +332,14 @@ _STOPWORDS = frozenset(
         "might", "must", "been", "being", "does", "did", "doing", "a", "an",
         "of", "to", "in", "on", "at", "by", "as", "is", "it", "be", "or",
         "if", "so", "we", "us", "my", "me", "i", "still", "every",
+        "le", "la", "les", "un", "une", "des", "du", "de", "d", "et", "ou",
+        "mais", "pour", "par", "avec", "sans", "dans", "sur", "sous",
+        "entre", "chez", "est", "sont", "etait", "être", "avoir", "a",
+        "ont", "au", "aux", "ce", "cette", "ces", "cet", "son", "sa", "ses",
+        "leur", "leurs", "qui", "que", "quoi", "dont", "où", "il", "elle",
+        "ils", "elles", "on", "nous", "vous", "je", "tu", "ne", "pas",
+        "plus", "moins", "très", "tout", "tous", "toute", "toutes",
+        "comme", "aussi", "bien",
     }
 )
 
@@ -331,13 +347,13 @@ _STOPWORDS = frozenset(
 def _tokens(text: str) -> set[str]:
     return {
         token
-        for token in re.findall(r"[a-z0-9]+", text.lower())
+        for token in re.findall(r"[^\W\d_]+", text.lower(), re.UNICODE)
         if len(token) > 2 and token not in _STOPWORDS
     }
 
 
 def _ngrams(text: str, size: int = 8) -> set[tuple[str, ...]]:
-    words = re.sub(r"[^a-z0-9\s]", " ", text.lower()).split()
+    words = re.sub(r"[^\w\s]|_", " ", text.lower(), flags=re.UNICODE).split()
     return {tuple(words[i : i + size]) for i in range(len(words) - size + 1)}
 
 
@@ -509,12 +525,16 @@ def portrait_path(authors_dir: Path, author_key: str, sex: str) -> Path:
     return Path(authors_dir) / f"{author_key}-{suffix}.png"
 
 
-def _first_clause(text: str) -> str:
+def _first_clause(text: str, language: str = DEFAULT_LANGUAGE) -> str:
     """Return the first sentence of an author prompt, lightly cleaned."""
     plain = _strip_inline_markdown(_normalize_paragraph(text))
     sentence = re.split(r"(?<=[.!?])\s+", plain)[0].strip().rstrip(".")
     if not sentence:
-        return "writes about technology"
+        return (
+            "écrit sur la technologie"
+            if normalize_language(language) == "fr"
+            else "writes about technology"
+        )
     # Lowercase a leading common word so it fits after the byline name.
     first_word = sentence.split()[0]
     if first_word[:1].isupper() and first_word[1:2].islower():
@@ -527,29 +547,47 @@ def fallback_blurb(
     author_prompt: str,
     display_name: str,
     topic: str = "",
+    language: str = DEFAULT_LANGUAGE,
 ) -> str:
     """Deterministically build a third-person bio for one article."""
-    clause = _first_clause(author_prompt)
-    blurb = f"{display_name} is {clause}."
-    words = len(blurb.split())
-    if words < 25:
-        blurb = (
-            f"{blurb} They have covered the technology beat for years and "
-            "are known for breaking complex subjects down into plain, "
-            "memorable language."
-        )
+    language = normalize_language(language)
+    clause = _first_clause(author_prompt, language)
     cleaned_topic = topic.strip().rstrip(".")
-    if cleaned_topic:
-        blurb = f"{blurb} This article examines {cleaned_topic}."
+    if language == "fr":
+        blurb = f"{display_name} est {clause}."
+        if len(blurb.split()) < 25:
+            blurb = (
+                f"{blurb} Ses articles couvrent depuis des années l’actualité "
+                "technologique et savent rendre les sujets complexes clairs "
+                "et mémorables."
+            )
+        if cleaned_topic:
+            blurb = f"{blurb} Cet article examine {cleaned_topic}."
+    else:
+        blurb = f"{display_name} is {clause}."
+        if len(blurb.split()) < 25:
+            blurb = (
+                f"{blurb} They have covered the technology beat for years and "
+                "are known for breaking complex subjects down into plain, "
+                "memorable language."
+            )
+        if cleaned_topic:
+            blurb = f"{blurb} This article examines {cleaned_topic}."
     words = blurb.split()
     if len(words) > 50:
         blurb = " ".join(words[:50]).rstrip(".,;:") + "."
     return " ".join(blurb.split())
 
 
-def fallback_subtitle(topic: str) -> str:
+def fallback_subtitle(
+    topic: str, language: str = DEFAULT_LANGUAGE
+) -> str:
     """Deterministic subtitle used when the model call fails."""
     cleaned = topic.strip().rstrip(".")
+    if normalize_language(language) == "fr":
+        if not cleaned:
+            return "Un regard plus attentif"
+        return f"Un regard plus attentif sur {cleaned}"
     if not cleaned:
         return "A closer look"
     return f"A closer look at {cleaned}"

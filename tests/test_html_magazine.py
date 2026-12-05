@@ -12,6 +12,8 @@ from aem.config import Settings
 from aem.html_magazine import (
     ParsedArticle,
     Visual,
+    _article_image_query,
+    _cover_image_query,
     parse_issue_markdown,
     publish_issue_html,
     render_issue_html,
@@ -235,6 +237,23 @@ class ParsingTests(unittest.TestCase):
         self.assertEqual(parsed[0].title, "First Article: A Test")
         self.assertEqual(parsed[1].title, "Second Article: Another Test")
 
+    def test_parses_french_byline_block(self) -> None:
+        markdown = (
+            "# Test Magazine - Numéro 1\n\n"
+            "## Titre français\n\n"
+            "![Portrait de Jane Doe](<../../../authors/person-01.png>)\n\n"
+            "*Par Jane Doe*\n\n"
+            "Jane Doe écrit sur les tests.\n\n"
+            "Premier paragraphe du corps.\n"
+        )
+        _, parsed = parse_issue_markdown(markdown, [], {})
+
+        self.assertEqual(parsed[0].author_display_name, "Jane Doe")
+        self.assertIn(
+            "Premier paragraphe du corps.", parsed[0].body_markdown
+        )
+        self.assertNotIn("*Par Jane Doe*", parsed[0].body_markdown)
+
     def test_parses_metadata_blurb_with_html_tags(self) -> None:
         metadata = make_metadata()
         metadata[1] = ArticleMetadata(
@@ -325,6 +344,87 @@ class RenderTests(unittest.TestCase):
         self.assertNotIn("Article 01", html)
         self.assertIn('<p class="eyebrow">deep-dive</p>', html)
         self.assertIn('<p class="eyebrow">terminology</p>', html)
+
+    def test_french_magazine_localizes_reading_interface(self) -> None:
+        magazine = replace(self.magazine, language="fr")
+        html = render_issue_html(
+            magazine=magazine,
+            issue=self.issue,
+            issue_title="Test Magazine - Numéro 1",
+            parsed=self.parsed,
+            cover=Visual(source="none"),
+            article_visuals={},
+            portrait_urls={},
+        )
+
+        self.assertIn('<html lang="fr">', html)
+        self.assertIn("Sommaire", html)
+        self.assertIn("Dans ce numéro", html)
+        self.assertIn("Numéro 01", html)
+        self.assertIn(">Par ", html)
+        self.assertIn('data-issue-label="Numéro"', html)
+        self.assertIn("Enregistrer en PDF", html)
+        self.assertNotIn(">Contents<", html)
+        self.assertIn(
+            'class="cover-band-label">Zoom</span>', html
+        )
+        self.assertIn(
+            'class="cover-band-label">Terminologie</span>', html
+        )
+        self.assertIn('<p class="eyebrow">Zoom</p>', html)
+        self.assertIn(
+            '<p class="eyebrow">Terminologie</p>', html
+        )
+        self.assertNotIn(
+            'class="cover-band-label">deep-dive</span>', html
+        )
+        self.assertNotIn(
+            'class="cover-band-label">terminology</span>', html
+        )
+
+    def test_french_format_labels_are_localized(self) -> None:
+        magazine = replace(self.magazine, language="fr")
+        parsed = [
+            replace(
+                self.parsed[0],
+                position=index,
+                format_name=format_name,
+            )
+            for index, format_name in enumerate(
+                (
+                    "terminology",
+                    "pros-cons",
+                    "diy",
+                    "deep-dive",
+                    "interview",
+                ),
+                start=1,
+            )
+        ]
+        html = render_issue_html(
+            magazine=magazine,
+            issue=self.issue,
+            issue_title="Test Magazine - Numéro 1",
+            parsed=parsed,
+            cover=Visual(source="none"),
+            article_visuals={},
+            portrait_urls={},
+        )
+
+        for raw, label in (
+            ("terminology", "Terminologie"),
+            ("pros-cons", "Pour-Contre"),
+            ("diy", "Tutorial"),
+            ("deep-dive", "Zoom"),
+            ("interview", "Entretien"),
+        ):
+            self.assertIn(
+                f'class="cover-band-label">{label}</span>', html
+            )
+            self.assertIn(f'<p class="eyebrow">{label}</p>', html)
+            self.assertNotIn(
+                f'class="cover-band-label">{raw}</span>', html
+            )
 
     def test_metadata_and_markdown_html_are_escaped(self) -> None:
         parsed = list(self.parsed)
@@ -604,6 +704,98 @@ class PublishTests(unittest.TestCase):
                 issue=self.issue,
                 use_images=False,
             )
+
+
+class _LastTwoRng:
+    def __init__(self) -> None:
+        self.calls: list[tuple[list[str], int]] = []
+
+    def sample(self, values: tuple[str, ...], k: int) -> list[str]:
+        items = list(values)
+        self.calls.append((items, k))
+        return items[-k:]
+
+
+class ImageQueryTests(unittest.TestCase):
+    def _article(
+        self,
+        *,
+        position: int = 1,
+        title: str = "Ghost in the Machine",
+        topic: str = "deskilling",
+        keywords: tuple[str, ...] = (
+            "deskilling",
+            "fatigue",
+            "cognitive",
+            "ai",
+        ),
+    ) -> ParsedArticle:
+        return ParsedArticle(
+            position=position,
+            title=title,
+            subtitle="",
+            topic=topic,
+            author_name="",
+            author_display_name="",
+            author_blurb="",
+            portrait=None,
+            body_markdown="",
+            format_name="deep-dive",
+            keywords=keywords,
+        )
+
+    def test_article_query_uses_two_keywords_and_topic_without_title(
+        self,
+    ) -> None:
+        rng = _LastTwoRng()
+        query = _article_image_query(self._article(), rng)  # type: ignore[arg-type]
+
+        self.assertEqual(rng.calls, [(["deskilling", "fatigue", "cognitive", "ai"], 2)])
+        self.assertEqual(query, "cognitive ai deskilling")
+        self.assertNotIn("Ghost", query)
+
+    def test_article_query_falls_back_to_topic_only(self) -> None:
+        article = self._article(
+            title="Titre Localisé Sans Rapport",
+            topic="agents",
+            keywords=(),
+        )
+        query = _article_image_query(article, _LastTwoRng())  # type: ignore[arg-type]
+        self.assertEqual(query, "agents")
+        self.assertNotIn("Titre", query)
+
+    def test_article_query_uses_one_keyword_when_only_one_exists(self) -> None:
+        article = self._article(keywords=("solo",), topic="agents")
+        rng = _LastTwoRng()
+        query = _article_image_query(article, rng)  # type: ignore[arg-type]
+        self.assertEqual(rng.calls, [(["solo"], 1)])
+        self.assertEqual(query, "solo agents")
+
+    def test_cover_query_uses_two_random_keywords_per_article_without_titles(
+        self,
+    ) -> None:
+        first = self._article(
+            title="First Localized Title",
+            keywords=("alpha", "beta", "gamma"),
+        )
+        second = self._article(
+            position=2,
+            title="Second Localized Title",
+            keywords=("delta", "epsilon", "zeta"),
+        )
+        magazine = Magazine(
+            id=1,
+            name="Local News",
+            slug="local-news",
+            directory=Path("."),
+            created_at="",
+        )
+
+        query = _cover_image_query([first, second], magazine, _LastTwoRng())  # type: ignore[arg-type]
+
+        self.assertEqual(query, "beta gamma epsilon zeta")
+        self.assertNotIn("Localized", query)
+        self.assertNotIn("Title", query)
 
 
 if __name__ == "__main__":

@@ -28,6 +28,13 @@ from pydantic_ai.settings import ModelSettings
 from .config import Settings
 from .db import Database, utc_now
 from .interview import InterviewValidationError, validate_interview
+from .language import (
+    DEFAULT_LANGUAGE,
+    language_name,
+    localize,
+    metadata_language_directive,
+    normalize_language,
+)
 from .metadata import (
     AuthorContext,
     SubtitleContext,
@@ -154,10 +161,18 @@ def _identity(value: OutputT) -> OutputT:
 
 def _write_prompt(request: WriteRequest) -> str:
     """Build the writer prompt, appending research notes when available."""
+    prompt = request.task.prompt.rstrip()
+    language = normalize_language(request.language)
+    if language != DEFAULT_LANGUAGE:
+        prompt = (
+            f"{prompt}\n\n"
+            f"Reminder: write the entire article in "
+            f"{language_name(language)}.\n"
+        )
     research = request.research.strip()
     if not research:
-        return request.task.prompt
-    return f"{request.task.prompt.rstrip()}\n\n{research}\n"
+        return prompt
+    return f"{prompt.rstrip()}\n\n{research}\n"
 
 
 class PydanticAgent(Generic[InputT, OutputT]):
@@ -394,8 +409,10 @@ class MapperNotAgent(NotAgent[PlanRequest, MagazinePlan]):
             )
 
         return MagazinePlan(
-            title=(
-                f"{request.magazine_name} - Issue #{request.issue_number}"
+            title=localize(
+                request.language,
+                f"{request.magazine_name} - Issue #{request.issue_number}",
+                f"{request.magazine_name} - Numéro {request.issue_number}",
             ),
             articles=planned,
         )
@@ -442,7 +459,9 @@ class PydanticInterviewer(PydanticAgent[WriteRequest, str]):
         for attempt in range(1, INTERVIEW_OUTPUT_ATTEMPTS + 1):
             result = await super().run(request)
             try:
-                validate_interview(result.output)
+                validate_interview(
+                    result.output, language=request.language
+                )
             except InterviewValidationError as exc:
                 errors.append(str(exc))
                 logger.warning(
@@ -523,6 +542,7 @@ class PydanticResearchAgent(ResearchAgent):
 
 _PROFILE_PROMPT_TEMPLATE = """\
 Columnist persona (internal key, not a byline): {author_key}
+Magazine language: {language}
 Persona description:
 {author_prompt}
 
@@ -533,10 +553,11 @@ _ARTICLE_METADATA_PROMPT_TEMPLATE = """\
 Article title: {title}
 Article topic: {topic}
 Author byline: {display_name}
+Magazine language: {language}
 Author persona:
 {author_prompt}
 
-Write the subtitle and the author bio for this article.
+{language_directive}
 """
 
 
@@ -639,7 +660,10 @@ class MetadataAgent:
         lead = extract_lead(draft)
         profile = await self._author_profile(request.task)
         article_metadata = await self._article_metadata(
-            request.task, title, profile.display_name
+            request.task,
+            title,
+            profile.display_name,
+            language=request.language,
         )
         return AgentResult(
             output=ArticleMetadata(
@@ -666,11 +690,19 @@ class MetadataAgent:
         )
         if stored is not None:
             if stored.prompt_hash != prompt_hash(task.author_prompt):
-                logger.warning(
-                    "Author prompt for %r changed since its byline was "
-                    "generated; keeping the stored profile for stability.",
-                    author_key,
-                )
+                if normalize_language(task.language) == DEFAULT_LANGUAGE:
+                    logger.warning(
+                        "Author prompt for %r changed since its byline was "
+                        "generated; keeping the stored profile for stability.",
+                        author_key,
+                    )
+                else:
+                    logger.info(
+                        "Author prompt for %r differs because of the %s "
+                        "language override; keeping the stored byline.",
+                        author_key,
+                        language_name(task.language),
+                    )
             profile = await self._ensure_portrait(stored, task.author_prompt)
             self._profiles[author_key] = profile
             self._taken_names.add(profile.display_name.casefold())
@@ -680,6 +712,7 @@ class MetadataAgent:
         if self._profile_agent is not None:
             prompt = _PROFILE_PROMPT_TEMPLATE.format(
                 author_key=author_key,
+                language=language_name(task.language),
                 author_prompt=task.author_prompt.strip()
                 or "No persona description available.",
             )
@@ -807,9 +840,15 @@ class MetadataAgent:
         return sex
 
     async def _article_metadata(
-        self, task: ArticleTask, title: str, display_name: str
+        self,
+        task: ArticleTask,
+        title: str,
+        display_name: str,
+        *,
+        language: str = DEFAULT_LANGUAGE,
     ) -> ArticleMetadataOut:
         """Generate (or fall back to) the per-article subtitle and bio."""
+        language = normalize_language(language)
         subtitle = ""
         blurb = ""
         if self._article_metadata_agent is not None:
@@ -817,8 +856,10 @@ class MetadataAgent:
                 title=title or "(untitled)",
                 topic=task.topic,
                 display_name=display_name,
+                language=language_name(language),
                 author_prompt=task.author_prompt.strip()
                 or "No persona description available.",
+                language_directive=metadata_language_directive(language),
             )
             try:
                 logger.info("Metadata article prompt:\n%s", prompt)
@@ -842,13 +883,14 @@ class MetadataAgent:
                     exc,
                 )
         if not subtitle:
-            subtitle = fallback_subtitle(task.topic)
+            subtitle = fallback_subtitle(task.topic, language=language)
         if not blurb:
             blurb = fallback_blurb(
                 task.author_name,
                 task.author_prompt,
                 display_name,
                 task.topic,
+                language=language,
             )
         self._taken_subtitles.append(subtitle)
         return ArticleMetadataOut(subtitle=subtitle, blurb=blurb)
@@ -857,9 +899,10 @@ class MetadataAgent:
 _INTERVIEW_CODE_FENCE = re.compile(r"(```.*?```)", re.DOTALL)
 _JOURNALIST_LABEL = re.compile(
     r"(?im)^([ \t]*)(?:#{1,6}[ \t]+)?"
-    r"(?:\*\*Journalist:\*\*|\*\*Journalist\*\*:|"
-    r"\*\*Journalist\*\*|Journalist)"
-    r"[ \t]*:?[ \t]*"
+    r"(?:\*\*(?:Journalist|Journaliste)\s*:\*\*"
+    r"|\*\*(?:Journalist|Journaliste)\*\*\s*:?"
+    r"|(?:Journalist|Journaliste)\s*:?)"
+    r"[ \t]*"
 )
 
 
@@ -896,7 +939,9 @@ def _portrait_link(portrait: str, issue_directory: Path | None) -> str:
 
 
 def _with_byline(
-    article: GeneratedArticle, issue_directory: Path | None = None
+    article: GeneratedArticle,
+    issue_directory: Path | None = None,
+    language: str = DEFAULT_LANGUAGE,
 ) -> str:
     """Insert the portrait, byline and blurb after the article title.
 
@@ -925,9 +970,12 @@ def _with_byline(
     portrait_link = _portrait_link(meta.author_portrait, issue_directory)
     if portrait_link:
         header_parts.append(
-            f"![Portrait of {display_name}](<{portrait_link}>)"
+            f"![{localize(language, 'Portrait of', 'Portrait de')} "
+            f"{display_name}](<{portrait_link}>)"
         )
-    header_parts.append(f"*By {display_name}*")
+    header_parts.append(
+        f"*{localize(language, 'By', 'Par')} {display_name}*"
+    )
     header_parts.append(blurb)
     header = "\n\n".join(header_parts)
 
@@ -940,11 +988,17 @@ def _with_byline(
 
 def concatenate_articles(request: AssemblyRequest) -> str:
     """Reducer: add the issue H1, then concatenate the article Markdown."""
+    language = normalize_language(request.language)
     header = (
-        f"# {request.magazine_name} - Issue #{request.issue_number}"
+        f"# {request.magazine_name} - "
+        + localize(
+            language,
+            f"Issue #{request.issue_number}",
+            f"Numéro {request.issue_number}",
+        )
     )
     articles = [
-        _with_byline(article, request.issue_directory).strip()
+        _with_byline(article, request.issue_directory, language).strip()
         for article in request.articles
     ]
     if not articles:

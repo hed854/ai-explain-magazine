@@ -11,6 +11,7 @@ from __future__ import annotations
 import html as html_lib
 import json
 import logging
+import random
 import re
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -27,6 +28,7 @@ from pygments.lexers import TextLexer, get_lexer_by_name
 from pygments.util import ClassNotFound
 
 from .config import Settings, UNSPLASH_UTM_SOURCE
+from .language import DEFAULT_LANGUAGE, normalize_language
 from .models import Article, ArticleMetadata, Issue, Magazine
 from .storage import copy_file_atomic, write_text_atomic
 from .unsplash import (
@@ -44,6 +46,113 @@ DEFAULT_ACCENT = "#1f5eff"
 FALLBACK_IMAGE_COLOR = "#e6ecfb"
 IMAGE_SUFFIXES = (".jpg", ".jpeg", ".png", ".webp", ".avif")
 PYGMENTS_STYLE = "monokai"
+
+
+def _ui_labels(language: str) -> dict[str, str]:
+    """Reading-interface labels for the HTML edition."""
+    if normalize_language(language) == "fr":
+        return {
+            "feature": "Rubrique",
+            "issue": "Numéro",
+            "contents": "Sommaire",
+            "in_this_issue": "Dans ce numéro",
+            "by": "Par",
+            "cover_alt": "Illustration de couverture",
+            "article_alt": "Illustration de l'article",
+            "portrait_alt": "Portrait de",
+            "about": "À propos de ce numéro",
+            "cover": "Couverture",
+            "assembled": (
+                "Cette édition a été assemblée à partir de l'édition "
+                "Markdown par une chaîne de publication déterministe."
+            ),
+            "no_stock": "Aucune photo de stock n'a été utilisée.",
+            "unsplash_note": (
+                "Les photographies sont utilisées sous la licence Unsplash "
+                "et sont liées depuis Unsplash."
+            ),
+            "local_note": (
+                "Les illustrations sont des ressources locales ou des "
+                "images de remplacement générées."
+            ),
+            "read_markdown": "Lire l'édition Markdown",
+            "generated": "Généré",
+            "produced": "Produit avec AEM",
+            "preparing": "Préparation de l'édition…",
+            "previous_page": "Page précédente",
+            "next_page": "Page suivante",
+            "go_contents": "Aller au sommaire",
+            "save_pdf": "Enregistrer en PDF",
+            "save_pdf_title": (
+                "Enregistrer en PDF (une page du magazine par page PDF)"
+            ),
+            "toggle_fullscreen": "Basculer en plein écran",
+            "magazine_controls": "Commandes du magazine",
+            "nojs": (
+                "Cette édition utilise JavaScript pour la mise en page."
+            ),
+        }
+    return {
+        "feature": "Feature",
+        "issue": "Issue",
+        "contents": "Contents",
+        "in_this_issue": "In this issue",
+        "by": "By",
+        "cover_alt": "Cover artwork",
+        "article_alt": "Article illustration",
+        "portrait_alt": "Portrait of",
+        "about": "About this issue",
+        "cover": "Cover",
+        "assembled": (
+            "This edition was assembled from the Markdown issue with a "
+            "deterministic publishing pipeline."
+        ),
+        "no_stock": "No stock photography was used.",
+        "unsplash_note": (
+            "Photographs are used under the Unsplash License and are "
+            "hotlinked from Unsplash."
+        ),
+        "local_note": (
+            "Illustrations are local assets or generated placeholders."
+        ),
+        "read_markdown": "Read the Markdown edition",
+        "generated": "Generated",
+        "produced": "Produced with AEM",
+        "preparing": "Preparing the edition…",
+        "previous_page": "Previous page",
+        "next_page": "Next page",
+        "go_contents": "Go to contents",
+        "save_pdf": "Save as PDF",
+        "save_pdf_title": (
+            "Save as PDF (one magazine page per PDF page)"
+        ),
+        "toggle_fullscreen": "Toggle fullscreen",
+        "magazine_controls": "Magazine controls",
+        "nojs": "This edition uses JavaScript for page layout.",
+    }
+
+
+_FRENCH_FORMAT_LABELS = {
+    "terminology": "Terminologie",
+    "pros-cons": "Pour-Contre",
+    "diy": "Tutorial",
+    "deep-dive": "Zoom",
+    "interview": "Entretien",
+}
+
+
+def _format_label(format_name: str, language: str) -> str:
+    """Localized display label for an article format name.
+
+    The stored format name is a catalog key (and drives the ``interview``
+    route), so it must never be translated in the database. Only the HTML
+    display is localized; unknown/custom formats keep their catalog name.
+    """
+    name = format_name.strip()
+    if not name or normalize_language(language) != "fr":
+        return name
+    key = re.sub(r"[\s_]+", "-", name.casefold())
+    return _FRENCH_FORMAT_LABELS.get(key, name)
 
 
 def _highlight_code(code: str, lang: str, attrs: str) -> str:
@@ -94,6 +203,8 @@ _PORTRAIT_RE = re.compile(
 _BYLINE_PATTERNS = (
     re.compile(r"^\*By\s+(.+?)\*$", re.IGNORECASE),
     re.compile(r"^_By\s+(.+?)_$", re.IGNORECASE),
+    re.compile(r"^\*Par\s+(.+?)\*$", re.IGNORECASE),
+    re.compile(r"^_Par\s+(.+?)_$", re.IGNORECASE),
 )
 _UNSAFE_URL_RE = re.compile(r"^\s*(?:javascript|vbscript|data)\s*:", re.I)
 _URL_ATTR_RE = re.compile(
@@ -672,6 +783,46 @@ def _resolve_visual(
     return Visual(source="none", color=FALLBACK_IMAGE_COLOR)
 
 
+def _sample_keywords(
+    keywords: tuple[str, ...],
+    count: int = 2,
+    rng: random.Random | None = None,
+) -> list[str]:
+    """Pick up to ``count`` keywords without using any localized title."""
+    values = list(keywords)
+    if not values:
+        return []
+    generator = rng or random
+    return generator.sample(values, k=min(count, len(values)))
+
+
+def _article_image_query(
+    article: ParsedArticle,
+    rng: random.Random | None = None,
+) -> str:
+    """Build an image query from two random keywords plus the topic."""
+    selected = _sample_keywords(article.keywords, 2, rng)
+    query = build_query(" ".join(selected), article.topic, max_terms=6)
+    if query:
+        return query
+    return build_query(article.topic, max_terms=4)
+
+
+def _cover_image_query(
+    parsed: list[ParsedArticle],
+    magazine: Magazine,
+    rng: random.Random | None = None,
+) -> str:
+    """Build the cover query from two random keywords per article."""
+    terms: list[str] = []
+    for article in parsed:
+        terms.extend(_sample_keywords(article.keywords, 2, rng))
+    query = build_query(" ".join(terms), max_terms=6)
+    if query:
+        return query
+    return build_query(magazine.name, "editorial", max_terms=4)
+
+
 def _prepare_visuals(
     *,
     settings: Settings,
@@ -705,14 +856,7 @@ def _prepare_visuals(
     if not isinstance(existing_articles, dict):
         existing_articles = {}
 
-    cover_terms: list[str] = []
-    for article in parsed:
-        cover_terms.extend(article.keywords[:3])
-    computed_cover_query = build_query(
-        " ".join(cover_terms),
-        parsed[0].title if parsed else magazine.name,
-        max_terms=6,
-    )
+    computed_cover_query = _cover_image_query(parsed, magazine)
     effective_cover_query = (
         cover_query.strip()
         if cover_query and cover_query.strip()
@@ -738,14 +882,7 @@ def _prepare_visuals(
 
     article_visuals: dict[int, Visual] = {}
     for article in parsed:
-        query = build_query(
-            " ".join(article.keywords[:4]),
-            article.title,
-            article.topic,
-            max_terms=6,
-        )
-        if not query:
-            query = build_query(article.title, article.topic, max_terms=4)
+        query = _article_image_query(article)
         article_visuals[article.position] = _resolve_visual(
             assets_dir=assets_dir,
             stem=f"article-{article.position:02d}",
@@ -947,9 +1084,13 @@ def _cover_section(
     cover: Visual,
     utm_source: str,
 ) -> str:
+    labels = _ui_labels(magazine.language)
     bands = []
     for article in parsed:
-        label = article.format_name.strip() or "Feature"
+        label = (
+            _format_label(article.format_name, magazine.language)
+            or labels["feature"]
+        )
         bands.append(
             "<li>"
             f'<span class="cover-band-label">{_escape(label)}</span>'
@@ -980,12 +1121,12 @@ def _cover_section(
     return f"""
 <section class="page page-cover" data-page-type="cover" data-article="0">
   <div class="cover-media">
-    {_image_html(cover, css_class="cover-image", fallback_alt="Cover artwork", loading="eager", fetch_priority="high")}
+    {_image_html(cover, css_class="cover-image", fallback_alt=labels["cover_alt"], loading="eager", fetch_priority="high")}
     <div class="cover-shade"></div>
   </div>
   <header class="cover-masthead">
     <div class="cover-meta">
-      <p class="cover-issue">Issue {issue.number:02d}</p>
+      <p class="cover-issue">{labels["issue"]} {issue.number:02d}</p>
       {credit_html}
     </div>
     <h1 class="cover-title">{_escape(magazine.name)}</h1>
@@ -999,6 +1140,7 @@ def _toc_section(
     magazine: Magazine,
     parsed: list[ParsedArticle],
 ) -> str:
+    labels = _ui_labels(magazine.language)
     items = []
     for article in parsed:
         subtitle = (
@@ -1007,7 +1149,8 @@ def _toc_section(
             else ""
         )
         author = (
-            f'<span class="toc-author">By {_escape(article.author_display_name)}</span>'
+            f'<span class="toc-author">{labels["by"]} '
+            f'{_escape(article.author_display_name)}</span>'
             if article.author_display_name
             else ""
         )
@@ -1028,10 +1171,10 @@ def _toc_section(
     return f"""
 <section class="page page-toc" data-page-type="toc" data-article="0">
   <div class="toc-inner">
-    <p class="eyebrow">In this issue</p>
-    <h2 class="toc-heading">Contents</h2>
+    <p class="eyebrow">{labels["in_this_issue"]}</p>
+    <h2 class="toc-heading">{labels["contents"]}</h2>
     <ol class="toc-list">{''.join(items)}</ol>
-    <p class="toc-foot">{_escape(magazine.name)} &middot; Issue {issue.number:02d}</p>
+    <p class="toc-foot">{_escape(magazine.name)} &middot; {labels["issue"]} {issue.number:02d}</p>
   </div>
 </section>"""
 
@@ -1041,7 +1184,9 @@ def _opener_section(
     visual: Visual,
     portrait_url: str,
     utm_source: str,
+    language: str = DEFAULT_LANGUAGE,
 ) -> str:
+    labels = _ui_labels(language)
     subtitle = (
         f'<p class="opener-subtitle">{_escape(article.subtitle)}</p>'
         if article.subtitle
@@ -1051,14 +1196,16 @@ def _opener_section(
     if article.author_display_name or article.author_blurb:
         portrait = (
             f'<img class="portrait" src="{_escape(portrait_url)}" '
-            f'alt="Portrait of {_escape(article.author_display_name)}" '
+            f'alt="{labels["portrait_alt"]} '
+            f'{_escape(article.author_display_name)}" '
             'loading="lazy" decoding="async">'
             if portrait_url
             else '<span class="portrait portrait-fallback" aria-hidden="true">'
             f"{_escape((article.author_display_name or '?')[:1])}</span>"
         )
         name = (
-            f'<p class="byline-name">By {_escape(article.author_display_name)}</p>'
+            f'<p class="byline-name">{labels["by"]} '
+            f'{_escape(article.author_display_name)}</p>'
             if article.author_display_name
             else ""
         )
@@ -1075,15 +1222,16 @@ def _opener_section(
     credit_html = (
         f'<p class="image-credit">{credit}</p>' if credit else ""
     )
+    format_label_text = _format_label(article.format_name, language)
     format_label = (
-        f'<p class="eyebrow">{_escape(article.format_name)}</p>'
-        if article.format_name
+        f'<p class="eyebrow">{_escape(format_label_text)}</p>'
+        if format_label_text
         else ""
     )
     return f"""
 <section class="page page-opener" data-page-type="opener" data-article="{article.position}">
   <div class="opener-media">
-    {_image_html(visual, css_class="opener-image", fallback_alt="Article illustration", loading="eager")}
+    {_image_html(visual, css_class="opener-image", fallback_alt=labels["article_alt"], loading="eager")}
   </div>
   <div class="opener-content">
     {format_label}
@@ -1111,10 +1259,13 @@ def _colophon_section(
     parsed: list[ParsedArticle],
     utm_source: str,
 ) -> str:
+    labels = _ui_labels(magazine.language)
     credits: list[str] = []
     cover_credit = _credit_html(cover, utm_source)
     if cover_credit:
-        credits.append(f"<li><strong>Cover</strong> &mdash; {cover_credit}</li>")
+        credits.append(
+            f"<li><strong>{labels['cover']}</strong> &mdash; {cover_credit}</li>"
+        )
     for article in parsed:
         visual = article_visuals.get(article.position)
         if visual is None:
@@ -1128,16 +1279,15 @@ def _colophon_section(
     credit_block = (
         f'<ul class="colophon-credits">{"".join(credits)}</ul>'
         if credits
-        else '<p class="colophon-empty">No stock photography was used.</p>'
+        else f'<p class="colophon-empty">{labels["no_stock"]}</p>'
     )
     has_unsplash = cover.source == "unsplash" or any(
         visual.source == "unsplash" for visual in article_visuals.values()
     )
     photo_note = (
-        "Photographs are used under the Unsplash License and are hotlinked "
-        "from Unsplash."
+        labels["unsplash_note"]
         if has_unsplash
-        else "Illustrations are local assets or generated placeholders."
+        else labels["local_note"]
     )
     generated = (issue.generated_at or "")[:10] or datetime.now(
         timezone.utc
@@ -1145,13 +1295,12 @@ def _colophon_section(
     return f"""
 <section class="page page-colophon" data-page-type="colophon" data-article="0">
   <div class="colophon-inner">
-    <p class="eyebrow">About this issue</p>
-    <h2 class="colophon-heading">{_escape(magazine.name)}<br>Issue {issue.number:02d}</h2>
-    <p class="colophon-text">This edition was assembled from the Markdown issue
-    with a deterministic publishing pipeline. {photo_note}</p>
-    <p class="colophon-text"><a href="issue-{issue.number:03d}.md">Read the Markdown edition</a></p>
+    <p class="eyebrow">{labels["about"]}</p>
+    <h2 class="colophon-heading">{_escape(magazine.name)}<br>{labels["issue"]} {issue.number:02d}</h2>
+    <p class="colophon-text">{labels["assembled"]} {photo_note}</p>
+    <p class="colophon-text"><a href="issue-{issue.number:03d}.md">{labels["read_markdown"]}</a></p>
     {credit_block}
-    <p class="colophon-meta">Generated {_escape(generated)} &middot; Produced with AEM</p>
+    <p class="colophon-meta">{labels["generated"]} {_escape(generated)} &middot; {labels["produced"]}</p>
   </div>
 </section>"""
 
@@ -1178,12 +1327,16 @@ def render_issue_html(
 
     accent = DEFAULT_ACCENT
     soft = _soft_accent(accent)
-    document_title = issue_title or f"{magazine.name} - Issue #{issue.number}"
+    labels = _ui_labels(magazine.language)
+    fallback_title = (
+        f"{magazine.name} - {labels['issue']} {issue.number}"
+    )
+    document_title = issue_title or fallback_title
     description = ""
     if parsed:
         description = parsed[0].subtitle or parsed[0].author_blurb
     if not description:
-        description = f"{magazine.name}, issue {issue.number}"
+        description = f"{magazine.name}, {labels['issue']} {issue.number}"
 
     cover_html = _cover_section(
         magazine, issue, parsed, cover, utm_source
@@ -1198,6 +1351,7 @@ def render_issue_html(
             ),
             portrait_urls.get(article.position, ""),
             utm_source,
+            magazine.language,
         )
         for article in parsed
     )
@@ -1206,8 +1360,9 @@ def render_issue_html(
         magazine, issue, cover, article_visuals, parsed, utm_source
     )
 
+    language_code = normalize_language(magazine.language)
     return f"""<!doctype html>
-<html lang="en">
+<html lang="{language_code}">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -1222,37 +1377,37 @@ def render_issue_html(
 <div class="app" style="--accent:{_escape(accent)};--accent-soft:{_escape(soft)}">
   <div class="loading" aria-hidden="true">
     <span class="loading-mark">AEM</span>
-    <span>Preparing the edition&hellip;</span>
+    <span>{labels["preparing"]}</span>
   </div>
 
   <div class="stage">
     <div class="book-viewport" id="viewport" data-view="spread">
-      <div class="book" id="book" data-magazine="{_escape(magazine.name)}" data-issue="{issue.number}" aria-label="{_escape(document_title)}">
+      <div class="book" id="book" data-magazine="{_escape(magazine.name)}" data-issue="{issue.number}" data-issue-label="{labels['issue']}" aria-label="{_escape(document_title)}">
         {cover_html}
         {toc_html}
         {openers}
         {colophon}
       </div>
     </div>
-    <button class="edge edge-prev" data-action="prev" aria-label="Previous page"></button>
-    <button class="edge edge-next" data-action="next" aria-label="Next page"></button>
+    <button class="edge edge-prev" data-action="prev" aria-label="{labels['previous_page']}"></button>
+    <button class="edge edge-next" data-action="next" aria-label="{labels['next_page']}"></button>
   </div>
 
-  <nav class="controls" aria-label="Magazine controls">
-    <button type="button" data-action="prev" aria-label="Previous page">&#8592;</button>
-    <button type="button" data-action="contents" aria-label="Go to contents">Contents</button>
+  <nav class="controls" aria-label="{labels['magazine_controls']}">
+    <button type="button" data-action="prev" aria-label="{labels['previous_page']}">&#8592;</button>
+    <button type="button" data-action="contents" aria-label="{labels['go_contents']}">{labels["contents"]}</button>
     <span class="page-counter" data-page-counter aria-live="polite">1 / 1</span>
     <div class="progress" aria-hidden="true"><span data-progress></span></div>
-    <button type="button" data-action="next" aria-label="Next page">&#8594;</button>
-    <button type="button" data-action="pdf" aria-label="Save as PDF" title="Save as PDF (one magazine page per PDF page)">PDF</button>
-    <button type="button" data-action="fullscreen" aria-label="Toggle fullscreen">&#9974;</button>
+    <button type="button" data-action="next" aria-label="{labels['next_page']}">&#8594;</button>
+    <button type="button" data-action="pdf" aria-label="{labels['save_pdf']}" title="{labels['save_pdf_title']}">PDF</button>
+    <button type="button" data-action="fullscreen" aria-label="{labels['toggle_fullscreen']}">&#9974;</button>
   </nav>
 
   <div class="nojs-note">
     <p class="eyebrow">AEM</p>
     <h1>{_escape(document_title)}</h1>
-    <p>This edition uses JavaScript for page layout.
-    <a href="issue-{issue.number:03d}.md">Read the Markdown edition</a>.</p>
+    <p>{labels["nojs"]}
+    <a href="issue-{issue.number:03d}.md">{labels["read_markdown"]}</a>.</p>
   </div>
 
   {sources}
@@ -1322,7 +1477,12 @@ def publish_issue_html(
         parsed = [
             ParsedArticle(
                 position=1,
-                title=issue_title or f"{magazine.name} - Issue #{issue.number}",
+                title=issue_title
+                or (
+                    f"{magazine.name} - "
+                    f"{_ui_labels(magazine.language)['issue']} "
+                    f"{issue.number}"
+                ),
                 subtitle="",
                 topic="",
                 author_name="",

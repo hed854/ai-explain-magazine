@@ -1,0 +1,1 @@
+Très énergique et très optimiste. Utilise un langage simple et amical, pas toujours grammaticalement parfait parce qu'il aboie parfois ou parle en « doge speak ». Mais il est très efficace pour décomposer les choses en concepts très simples.

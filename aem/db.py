@@ -10,6 +10,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Iterable, Sequence
 
+from .language import DEFAULT_LANGUAGE, normalize_language
 from .models import (
     Article,
     ArticleMetadata,
@@ -143,6 +144,16 @@ MIGRATIONS: tuple[Migration, ...] = (
             """,
         ),
     ),
+    Migration(
+        version=5,
+        name="magazine language",
+        statements=(
+            """
+            ALTER TABLE magazines
+                ADD COLUMN language TEXT NOT NULL DEFAULT 'en'
+            """,
+        ),
+    ),
 )
 
 
@@ -226,20 +237,27 @@ class Database:
     # -- magazines ---------------------------------------------------------
 
     def create_magazine(
-        self, name: str, slug: str, directory: str | Path
+        self,
+        name: str,
+        slug: str,
+        directory: str | Path,
+        language: str = DEFAULT_LANGUAGE,
     ) -> Magazine:
         created_at = utc_now()
+        language = normalize_language(language)
         with self._conn:
             cursor = self._conn.execute(
-                "INSERT INTO magazines(name, slug, directory, created_at) "
-                "VALUES (?, ?, ?, ?)",
-                (name, slug, str(directory), created_at),
+                "INSERT INTO magazines("
+                "name, slug, directory, created_at, language"
+                ") VALUES (?, ?, ?, ?, ?)",
+                (name, slug, str(directory), created_at, language),
             )
         logger.debug(
-            "SQL: created magazine %r (slug=%s, id=%d)",
+            "SQL: created magazine %r (slug=%s, id=%d, language=%s)",
             name,
             slug,
             int(cursor.lastrowid),
+            language,
         )
         return Magazine(
             id=int(cursor.lastrowid),
@@ -247,6 +265,7 @@ class Database:
             slug=slug,
             directory=Path(directory),
             created_at=created_at,
+            language=language,
         )
 
     def get_magazine(self, magazine_id: int) -> Magazine | None:
@@ -608,6 +627,9 @@ class Database:
             slug=str(row["slug"]),
             directory=Path(row["directory"]),
             created_at=str(row["created_at"]),
+            language=normalize_language(
+                str(row["language"] or DEFAULT_LANGUAGE)
+            ),
         )
 
     @staticmethod

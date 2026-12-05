@@ -29,6 +29,12 @@ from .agents import (
 from .config import Settings
 from .db import Database
 from .html_magazine import HtmlPublishError, publish_issue_html
+from .language import (
+    DEFAULT_LANGUAGE,
+    SUPPORTED_LANGUAGES,
+    language_name,
+    normalize_language,
+)
 from .library import load_authors, load_formats
 from .logging_setup import close_logging, configure_logging
 from .models import (
@@ -96,6 +102,8 @@ def _print_magazine_panel(
     body = Text()
     body.append("Name        ", style="dim")
     body.append(magazine.name, style="bold cyan")
+    body.append("\nLanguage    ", style="dim")
+    body.append(magazine.language_name)
     body.append("\nDirectory   ", style="dim")
     body.append(str(magazine.directory))
     body.append("\nPrompt file ", style="dim")
@@ -355,6 +363,19 @@ def cmd_new_magazine(args: argparse.Namespace, console: Console) -> int:
         if db.find_magazine(name) is not None:
             raise CliError(f"A magazine named {name!r} already exists.")
 
+        requested_language = getattr(args, "language", None)
+        if requested_language is None:
+            requested_language = Prompt.ask(
+                "Language",
+                choices=["english", "french"],
+                default="english",
+                console=console,
+            )
+        try:
+            language = normalize_language(requested_language)
+        except ValueError as exc:
+            raise CliError(str(exc)) from exc
+
         slug = unique_slug(
             slugify(name),
             lambda candidate: db.slug_exists(candidate)
@@ -368,7 +389,9 @@ def cmd_new_magazine(args: argparse.Namespace, console: Console) -> int:
         prompt_path = directory / MAGAZINE_PROMPT_FILENAME
         prompt_path.write_text("", encoding="utf-8")
         try:
-            magazine = db.create_magazine(name, slug, directory)
+            magazine = db.create_magazine(
+                name, slug, directory, language=language
+            )
         except Exception:
             shutil.rmtree(directory, ignore_errors=True)
             raise
@@ -377,6 +400,7 @@ def cmd_new_magazine(args: argparse.Namespace, console: Console) -> int:
             Panel(
                 Text(
                     f"Magazine {magazine.name!r} created.\n"
+                    f"Language: {magazine.language_name}\n"
                     f"Directory: {magazine.directory}\n"
                     f"Editorial prompt: {magazine.prompt_path}\n\n"
                     "Edit the prompt file directly; the CLI never modifies it."
@@ -470,12 +494,14 @@ def cmd_list_magazines(args: argparse.Namespace, console: Console) -> int:
             title="Magazines", show_lines=True, header_style="bold cyan"
         )
         table.add_column("Name", style="bold")
+        table.add_column("Language")
         table.add_column("Prompt file", overflow="fold")
         table.add_column("Prompt", overflow="fold")
         for magazine in magazines:
             prompt = magazine.read_prompt()
             table.add_row(
                 Text(magazine.name),
+                Text(magazine.language_name),
                 Text(str(magazine.prompt_path)),
                 Text(
                     prompt if prompt else "(empty - edit the prompt file)",
@@ -538,7 +564,13 @@ def cmd_list_issues(args: argparse.Namespace, console: Console) -> int:
 def cmd_list_authors(args: argparse.Namespace, console: Console) -> int:
     settings = Settings.from_env()
     settings.ensure_layout()
-    authors = load_authors(settings.authors_dir)
+    try:
+        language = normalize_language(
+            getattr(args, "language", None) or DEFAULT_LANGUAGE
+        )
+    except ValueError as exc:
+        raise CliError(str(exc)) from exc
+    authors = load_authors(settings.authors_dir, language=language)
     if not authors:
         console.print(
             f"No author prompts found in {settings.authors_dir}. "
@@ -547,7 +579,10 @@ def cmd_list_authors(args: argparse.Namespace, console: Console) -> int:
         return 0
 
     table = Table(
-        title=Text(f"Author prompts ({settings.authors_dir})"),
+        title=Text(
+            f"Author prompts ({settings.authors_dir}, "
+            f"{language_name(language)})"
+        ),
         show_lines=True,
         header_style="bold cyan",
     )
@@ -562,7 +597,13 @@ def cmd_list_authors(args: argparse.Namespace, console: Console) -> int:
 def cmd_list_formats(args: argparse.Namespace, console: Console) -> int:
     settings, db = _open_app()
     try:
-        formats = load_formats(settings.formats_dir)
+        try:
+            language = normalize_language(
+                getattr(args, "language", None) or DEFAULT_LANGUAGE
+            )
+        except ValueError as exc:
+            raise CliError(str(exc)) from exc
+        formats = load_formats(settings.formats_dir, language=language)
         if not formats:
             console.print(
                 f"No format prompts found in {settings.formats_dir}. "
@@ -578,7 +619,10 @@ def cmd_list_formats(args: argparse.Namespace, console: Console) -> int:
         format_keys = {item.name.casefold() for item in formats.values()}
 
         table = Table(
-            title=Text(f"Article format prompts ({settings.formats_dir})"),
+            title=Text(
+                f"Article format prompts ({settings.formats_dir}, "
+                f"{language_name(language)})"
+            ),
             show_lines=True,
             header_style="bold cyan",
         )
@@ -803,8 +847,12 @@ def cmd_generate_issue(args: argparse.Namespace, console: Console) -> int:
         magazine = _choose_magazine(db, console)
         issue = _choose_issue(db, magazine, console)
 
-        authors = load_authors(settings.authors_dir)
-        formats = load_formats(settings.formats_dir)
+        authors = load_authors(
+            settings.authors_dir, language=magazine.language
+        )
+        formats = load_formats(
+            settings.formats_dir, language=magazine.language
+        )
         if not authors:
             raise CliError(
                 f"No author prompts found in {settings.authors_dir}. "
@@ -835,6 +883,9 @@ def cmd_generate_issue(args: argparse.Namespace, console: Console) -> int:
                 "Generation timeout: %ss per attempt, %d retry(ies)",
                 settings.generation_timeout,
                 settings.generation_retries,
+            )
+            logger.info(
+                "Magazine language: %s", magazine.language_name
             )
         if not skip_check and not dry_run:
             if not _preflight_lm_studio(settings, console, logger):
@@ -1043,6 +1094,15 @@ def build_parser() -> argparse.ArgumentParser:
     new_magazine = new_commands.add_parser(
         "magazine", help="Create a magazine and its blank prompt file."
     )
+    new_magazine.add_argument(
+        "--language",
+        default=None,
+        help=(
+            "Magazine language: "
+            + " or ".join(SUPPORTED_LANGUAGES)
+            + ". Omit for interactive selection (default: en)."
+        ),
+    )
     new_magazine.set_defaults(handler=cmd_new_magazine)
     new_issue = new_commands.add_parser(
         "issue", help="Create an issue with sources for each article."
@@ -1064,9 +1124,27 @@ def build_parser() -> argparse.ArgumentParser:
     list_authors = list_commands.add_parser(
         "authors", help="List author prompts."
     )
+    list_authors.add_argument(
+        "--language",
+        default=None,
+        help=(
+            "Show the catalog for a language: "
+            + " or ".join(SUPPORTED_LANGUAGES)
+            + " (default: en)."
+        ),
+    )
     list_authors.set_defaults(handler=cmd_list_authors)
     list_formats = list_commands.add_parser(
         "formats", help="List article format prompts."
+    )
+    list_formats.add_argument(
+        "--language",
+        default=None,
+        help=(
+            "Show the catalog for a language: "
+            + " or ".join(SUPPORTED_LANGUAGES)
+            + " (default: en)."
+        ),
     )
     list_formats.set_defaults(handler=cmd_list_formats)
 

@@ -12,6 +12,7 @@ from aem.agents import (
     NotAgent,
     _clean_markdown,
     _model_settings,
+    _write_prompt,
     concatenate_articles,
 )
 from aem.config import Settings
@@ -27,6 +28,7 @@ from aem.models import (
     GeneratedArticle,
     MetadataRequest,
     PlanRequest,
+    WriteRequest,
 )
 
 
@@ -65,6 +67,41 @@ class ModelSettingsTests(unittest.TestCase):
         self.assertEqual(
             _model_settings(settings),
             {"timeout": 1800.0, "max_retries": 0},
+        )
+
+
+class WritePromptTests(unittest.TestCase):
+    def _request(self, language: str = "en") -> WriteRequest:
+        return WriteRequest(
+            task=ArticleTask(
+                position=1,
+                topic="Topic",
+                keywords=("alpha",),
+                author_name="it-teacher",
+                format_name="terminology",
+                prompt="Base prompt.",
+                language=language,
+            ),
+            language=language,
+        )
+
+    def test_french_write_prompt_adds_language_reminder(self) -> None:
+        prompt = _write_prompt(self._request("fr"))
+        self.assertIn("write the entire article in French", prompt)
+
+    def test_english_write_prompt_is_unchanged(self) -> None:
+        self.assertEqual(_write_prompt(self._request("en")), "Base prompt.")
+
+    def test_research_notes_stay_after_the_language_reminder(self) -> None:
+        request = WriteRequest(
+            task=self._request("fr").task,
+            research="Research notes.",
+            language="fr",
+        )
+        prompt = _write_prompt(request)
+        self.assertLess(
+            prompt.index("write the entire article in French"),
+            prompt.index("Research notes."),
         )
 
 
@@ -136,11 +173,13 @@ class MetadataAgentTests(unittest.IsolatedAsyncioTestCase):
         draft: str = "## Topic\n\nThe opening paragraph explains the idea.\n\nMore body text.",
         author_name: str = "it-teacher",
         topic: str = "Topic",
+        language: str = "en",
     ) -> MetadataRequest:
         return MetadataRequest(
             task=self._task(author_name=author_name, topic=topic),
             draft=draft,
             research="Some notes.",
+            language=language,
         )
 
     async def test_deterministic_agent_extracts_title_lead_and_fallbacks(
@@ -281,15 +320,31 @@ class MetadataAgentTests(unittest.IsolatedAsyncioTestCase):
     async def test_name_is_metadata(self) -> None:
         self.assertEqual(MetadataAgent().name, "metadata")
 
+    async def test_french_fallbacks_are_localized(self) -> None:
+        result = await MetadataAgent().run(
+            self._request(language="fr")
+        )
+
+        metadata = result.output
+        self.assertEqual(
+            metadata.subtitle, "Un regard plus attentif sur Topic"
+        )
+        self.assertIn(metadata.author_display_name, metadata.author_blurb)
+        self.assertIn("est ", metadata.author_blurb)
+        self.assertIn("Cet article examine Topic", metadata.author_blurb)
+
 
 class ReducerBylineTests(unittest.IsolatedAsyncioTestCase):
-    def _request(self, *articles: GeneratedArticle) -> AssemblyRequest:
+    def _request(
+        self, *articles: GeneratedArticle, language: str = "en"
+    ) -> AssemblyRequest:
         return AssemblyRequest(
             magazine_name="Test Magazine",
             magazine_prompt="editorial line",
             issue_number=7,
             issue_title="The Issue",
             articles=articles,
+            language=language,
         )
 
     async def test_byline_and_blurb_are_rendered_without_duplicating_lead(
@@ -478,9 +533,41 @@ class ReducerBylineTests(unittest.IsolatedAsyncioTestCase):
             "# Test Magazine - Issue #7\n\n## First\n\nBody one.\n",
         )
 
+    async def test_french_reducer_localizes_header_byline_and_journalist(
+        self,
+    ) -> None:
+        metadata = ArticleMetadata(
+            title="Entretien avec une chercheuse",
+            author_display_name="Martin Keller",
+            author_blurb="Martin Keller est un journaliste spécialisé.",
+        )
+        article = GeneratedArticle(
+            position=1,
+            topic="modèles locaux",
+            author_name="it-teacher",
+            format_name="interview",
+            markdown=(
+                "## Entretien avec une chercheuse\n\n"
+                "Maya Chen est chercheuse.\n\n"
+                "**Journaliste :** Qu'est-ce qu'un modèle local ?\n\n"
+                "**Maya Chen :** Un modèle qui tourne chez vous.\n"
+            ),
+            metadata=metadata,
+        )
+
+        result = await NotAgent(concatenate_articles).run(
+            self._request(article, language="fr")
+        )
+
+        self.assertTrue(result.output.startswith("# Test Magazine - Numéro 7"))
+        self.assertIn("*Par Martin Keller*", result.output)
+        self.assertNotIn("*By Martin Keller*", result.output)
+        self.assertIn("**Martin Keller:**", result.output)
+        self.assertNotIn("**Journaliste", result.output)
+
 
 class MapperNotAgentTests(unittest.IsolatedAsyncioTestCase):
-    def _request(self, articles, formats):
+    def _request(self, articles, formats, language="en"):
         return PlanRequest(
             magazine_name="Test Magazine",
             magazine_prompt="",
@@ -488,6 +575,7 @@ class MapperNotAgentTests(unittest.IsolatedAsyncioTestCase):
             articles=tuple(articles),
             authors=(Author("only-author", "voice"),),
             formats=tuple(formats),
+            language=language,
         )
 
     async def test_formats_are_unique_and_authors_can_repeat(self) -> None:
@@ -539,6 +627,17 @@ class MapperNotAgentTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertIn("3 articles", str(raised.exception))
         self.assertIn("only 2 format prompt(s)", str(raised.exception))
+
+    async def test_french_issue_title_is_localized(self) -> None:
+        request = self._request(
+            [ArticleSourceView(1, ("alpha",), ())],
+            [Format("one", "format one")],
+            language="fr",
+        )
+
+        result = await MapperNotAgent(random.Random(0)).run(request)
+
+        self.assertEqual(result.output.title, "Test Magazine - Numéro 1")
 
 
 class MarkdownCleaningTests(unittest.TestCase):

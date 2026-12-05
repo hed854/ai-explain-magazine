@@ -9,6 +9,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 
+from .language import DEFAULT_LANGUAGE, language_name
+
 MAGAZINE_PROMPT_FILENAME = "magazine.md"
 
 ISSUE_STATUSES = ("draft", "generating", "generated", "failed")
@@ -37,6 +39,11 @@ class Magazine:
     slug: str
     directory: Path
     created_at: str
+    language: str = DEFAULT_LANGUAGE
+
+    @property
+    def language_name(self) -> str:
+        return language_name(self.language)
 
     @property
     def prompt_path(self) -> Path:
@@ -134,6 +141,7 @@ class PlanRequest:
     articles: tuple[ArticleSourceView, ...]
     authors: tuple[Author, ...]
     formats: tuple[Format, ...]
+    language: str = DEFAULT_LANGUAGE
 
 
 @dataclass(frozen=True)
@@ -148,6 +156,7 @@ class ArticleTask:
     prompt: str
     urls: tuple[str, ...] = ()
     author_prompt: str = ""
+    language: str = DEFAULT_LANGUAGE
 
 
 @dataclass(frozen=True)
@@ -156,6 +165,7 @@ class WriteRequest:
 
     task: ArticleTask
     research: str = ""
+    language: str = DEFAULT_LANGUAGE
 
 
 @dataclass(frozen=True)
@@ -228,6 +238,7 @@ class MetadataRequest:
     task: ArticleTask
     draft: str
     research: str = ""
+    language: str = DEFAULT_LANGUAGE
 
 
 @dataclass(frozen=True)
@@ -248,6 +259,7 @@ class AssemblyRequest:
     issue_title: str
     articles: tuple[GeneratedArticle, ...]
     issue_directory: Path | None = None
+    language: str = DEFAULT_LANGUAGE
 
 
 @dataclass(frozen=True)

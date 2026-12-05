@@ -29,7 +29,8 @@ class PromptTests(unittest.TestCase):
             "Main sources (visit websites): https://example.com/article\n"
             "The article should follow this format: write a deep dive.\n"
             "The article should also follow the editorial requirements: "
-            "tech magazine\n",
+            "tech magazine\n"
+            "Write the finished article in English.\n",
         )
 
     def test_sources_include_keywords_and_urls(self) -> None:
@@ -38,6 +39,21 @@ class PromptTests(unittest.TestCase):
             "https://a.test; keywords: alpha, beta",
         )
         self.assertEqual(format_sources((), ()), "none")
+
+    def test_french_article_prompt_requests_french(self) -> None:
+        prompt = build_article_prompt(
+            topic="T",
+            keywords=("k",),
+            sources="s",
+            author_prompt="a",
+            format_prompt="f",
+            magazine_prompt="m",
+            language="fr",
+        )
+        self.assertIn(
+            "Write the finished article in French (français).", prompt
+        )
+        self.assertNotIn("Write the finished article in English.", prompt)
 
     def test_empty_magazine_prompt_is_replaced(self) -> None:
         prompt = build_article_prompt(

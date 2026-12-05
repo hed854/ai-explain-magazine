@@ -39,6 +39,45 @@ class LibraryTests(unittest.TestCase):
     def test_missing_directory_is_empty(self) -> None:
         self.assertEqual(load_formats(Path("does-not-exist")), {})
 
+    def test_language_override_wins_and_falls_back(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            (directory / "it-teacher.md").write_text(
+                "english technical voice", encoding="utf-8"
+            )
+            (directory / "detective.md").write_text(
+                "english detective voice", encoding="utf-8"
+            )
+            (directory / "deep-dive.md").write_text(
+                "english long form", encoding="utf-8"
+            )
+            (directory / "fr").mkdir()
+            (directory / "fr" / "it-teacher.md").write_text(
+                "voix technique française", encoding="utf-8"
+            )
+            (directory / "fr" / "deep-dive.md").write_text(
+                "format long français", encoding="utf-8"
+            )
+
+            formats = load_formats(directory, language="fr")
+            self.assertEqual(
+                formats["deep-dive"].prompt, "format long français"
+            )
+
+            authors = load_authors(directory, language="fr")
+            self.assertEqual(
+                authors["it-teacher"].prompt, "voix technique française"
+            )
+            self.assertEqual(
+                authors["detective"].prompt, "english detective voice"
+            )
+
+            english = load_authors(directory, language="en")
+            self.assertEqual(
+                english["it-teacher"].prompt, "english technical voice"
+            )
+            self.assertNotIn("voix technique", english["it-teacher"].prompt)
+
 
 if __name__ == "__main__":
     unittest.main()

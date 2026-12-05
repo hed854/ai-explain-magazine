@@ -39,6 +39,23 @@ class CliTests(unittest.TestCase):
         self.assertEqual(args.handler.__name__, "cmd_enable_format")
         self.assertIsNone(args.name)
 
+    def test_parser_wires_magazine_and_catalog_language(self) -> None:
+        parser = build_parser()
+        args = parser.parse_args(["new", "magazine", "--language", "fr"])
+        self.assertEqual(args.handler.__name__, "cmd_new_magazine")
+        self.assertEqual(args.language, "fr")
+
+        args = parser.parse_args(["new", "magazine"])
+        self.assertIsNone(args.language)
+
+        args = parser.parse_args(["list", "authors", "--language", "fr"])
+        self.assertEqual(args.handler.__name__, "cmd_list_authors")
+        self.assertEqual(args.language, "fr")
+
+        args = parser.parse_args(["list", "formats", "--language", "fr"])
+        self.assertEqual(args.handler.__name__, "cmd_list_formats")
+        self.assertEqual(args.language, "fr")
+
     def test_parser_requires_objects(self) -> None:
         parser = build_parser()
         with contextlib.redirect_stderr(io.StringIO()):

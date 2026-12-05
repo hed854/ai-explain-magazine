@@ -10,6 +10,7 @@ from typing import Callable, Protocol, Sequence
 
 from .agents import Agent
 from .db import Database, utc_now
+from .language import normalize_language
 from .models import (
     Article,
     ArticleMetadata,
@@ -225,6 +226,7 @@ class WriteStep:
         request = WriteRequest(
             task=context.task,
             research=context.research,
+            language=context.task.language,
         )
         draft = (await agent.run(request)).output
         return replace(context, draft=draft)
@@ -245,6 +247,7 @@ class MetadataStep:
             task=context.task,
             draft=context.draft,
             research=context.research,
+            language=context.task.language,
         )
         metadata = (await self.agent.run(request)).output
         return replace(context, metadata=metadata)
@@ -410,6 +413,7 @@ class MagazinePipeline:
                     issue_title=plan.title,
                     articles=tuple(generated),
                     issue_directory=issue.directory,
+                    language=request.language,
                 )
             )
             assembled = reducer_result.output
@@ -527,6 +531,10 @@ class MagazinePipeline:
             )
 
         magazine_prompt = magazine.read_prompt()
+        language = normalize_language(magazine.language)
+        self._logger.info(
+            "Magazine language: %s", magazine.language_name
+        )
         request = PlanRequest(
             magazine_name=magazine.name,
             magazine_prompt=magazine_prompt,
@@ -543,6 +551,7 @@ class MagazinePipeline:
                 sorted(self._authors.values(), key=lambda author: author.name)
             ),
             formats=enabled_formats,
+            language=language,
         )
         return articles, request
 
@@ -605,6 +614,7 @@ class MagazinePipeline:
                 author_prompt=author.prompt,
                 format_prompt=article_format.prompt,
                 magazine_prompt=request.magazine_prompt,
+                language=request.language,
             )
             task = ArticleTask(
                 position=article.position,
@@ -615,6 +625,7 @@ class MagazinePipeline:
                 prompt=prompt,
                 urls=article.input_urls,
                 author_prompt=author.prompt,
+                language=request.language,
             )
             entries.append(
                 _PlanEntry(

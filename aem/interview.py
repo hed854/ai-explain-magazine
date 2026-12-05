@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import re
 
+from .language import DEFAULT_LANGUAGE, normalize_language
+
 
 class InterviewValidationError(ValueError):
     """Raised when the interviewer output has the wrong structure."""
@@ -15,12 +17,42 @@ class InterviewValidationError(ValueError):
 
 _TITLE_PATTERN = re.compile(r"^(#{1,6})\s+(.*)$")
 _SPEAKER_PATTERN = re.compile(
-    r"^\s*\*\*(?P<name>[^*\n]{1,80}?)(?:\*\*:|:\*\*)\s*"
+    r"^\s*\*\*(?P<name>[^*\n]{1,80}?)(?:\*\*\s*:|\s*:\*\*)\s*"
 )
 _LIST_PATTERN = re.compile(r"^\s*(?:[-*+]|\d+[.)])\s+")
 _GENERIC_EXPERTS = frozenset(
-    {"expert", "the expert", "interviewer", "host", "guest", "specialist"}
+    {
+        "expert",
+        "the expert",
+        "interviewer",
+        "host",
+        "guest",
+        "specialist",
+        "l'expert",
+        "l’expert",
+        "expert invité",
+        "invite",
+        "invité",
+        "invitée",
+        "intervieweur",
+        "intervieweuse",
+        "hote",
+        "hôte",
+        "specialiste",
+        "spécialiste",
+    }
 )
+_JOURNALIST_LABELS = frozenset({"journalist", "journaliste"})
+_TITLE_MARKERS = {
+    "en": ("interview of",),
+    "fr": (
+        "interview of",
+        "entretien avec",
+        "entretien de",
+        "interview de",
+        "interview avec",
+    ),
+}
 
 
 def _lines_outside_code(markdown: str) -> list[str]:
@@ -35,13 +67,16 @@ def _lines_outside_code(markdown: str) -> list[str]:
     return lines
 
 
-def validate_interview(markdown: str) -> None:
+def validate_interview(
+    markdown: str, language: str = DEFAULT_LANGUAGE
+) -> None:
     """Validate the required title, intro and dialogue structure.
 
     Raises:
         InterviewValidationError: if the output is empty, missing a required
             element, contains extra headings, or looks like copied research.
     """
+    language = normalize_language(language)
     if not markdown.strip():
         raise InterviewValidationError("The interview output is empty.")
 
@@ -64,9 +99,13 @@ def validate_interview(markdown: str) -> None:
         raise InterviewValidationError(
             "The interview title must be a level-2 heading."
         )
-    if "interview of" not in title_text.casefold():
+    if not any(
+        marker in title_text.casefold()
+        for marker in _TITLE_MARKERS[language]
+    ):
+        expected = " or ".join(repr(marker) for marker in _TITLE_MARKERS[language])
         raise InterviewValidationError(
-            "The interview title must contain 'Interview of'."
+            f"The interview title must contain one of: {expected}."
         )
 
     intro_heading_seen = False
@@ -106,7 +145,7 @@ def validate_interview(markdown: str) -> None:
         if line.strip()
         and _TITLE_PATTERN.match(line.strip()) is None
     ]
-    if not any(re.search(r"[A-Za-z0-9]", line) for line in intro_lines):
+    if not any(re.search(r"[^\W_]", line, re.UNICODE) for line in intro_lines):
         raise InterviewValidationError(
             "The interview is missing its introduction paragraph."
         )
@@ -118,6 +157,7 @@ def validate_interview(markdown: str) -> None:
             lowered.startswith("source url:")
             or lowered.startswith("**source url:**")
             or "research notes" in lowered
+            or "notes de recherche" in lowered
         ):
             raise InterviewValidationError(
                 "The interview contains copied research-note markers."
@@ -131,11 +171,11 @@ def validate_interview(markdown: str) -> None:
     expert_count = 0
     for name in speakers:
         normalized = " ".join(name.casefold().split())
-        if normalized == "journalist":
+        if normalized in _JOURNALIST_LABELS:
             journalist_count += 1
         elif (
             normalized in _GENERIC_EXPERTS
-            or normalized.startswith("expert ")
+            or normalized.startswith(("expert ", "invité ", "invite "))
         ):
             raise InterviewValidationError(
                 f"The generic speaker label {name!r} is not allowed."
@@ -145,7 +185,8 @@ def validate_interview(markdown: str) -> None:
 
     if journalist_count == 0:
         raise InterviewValidationError(
-            "The interview is missing a **Journalist:** turn."
+            "The interview is missing a **Journalist:** or "
+            "**Journaliste:** turn."
         )
     if expert_count == 0:
         raise InterviewValidationError(

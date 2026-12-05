@@ -182,6 +182,24 @@ class FallbackTests(unittest.TestCase):
         )
         self.assertEqual(fallback_subtitle("  "), "A closer look")
 
+    def test_french_fallbacks_are_localized(self) -> None:
+        self.assertEqual(
+            fallback_subtitle("nvidia blackwell", language="fr"),
+            "Un regard plus attentif sur nvidia blackwell",
+        )
+        blurb = fallback_blurb(
+            "jaded-critic",
+            "Un écrivain expérimenté mais désabusé. Sujet à des digressions.",
+            "Martin Keller",
+            "nvidia blackwell",
+            language="fr",
+        )
+        self.assertIn("Martin Keller", blurb)
+        self.assertIn("est ", blurb)
+        self.assertIn("Cet article examine nvidia blackwell", blurb)
+        self.assertNotRegex(blurb, r"(?i)\b(i|we|you|your|my)\b")
+        self.assertLessEqual(len(blurb.split()), 50)
+
     def test_prompt_hash_is_stable(self) -> None:
         self.assertEqual(prompt_hash("abc"), prompt_hash(" abc "))
         self.assertNotEqual(prompt_hash("abc"), prompt_hash("abd"))
@@ -325,6 +343,18 @@ class ArticleMetadataValidatorTests(unittest.TestCase):
         self.assertNotIn("<p>", cleaned)
         self.assertFalse(cleaned.casefold().startswith("brunopetrova"))
         self.assertTrue(cleaned.startswith("With a deep understanding"))
+
+    def test_french_first_person_blurb_is_rejected(self) -> None:
+        blurb = (
+            "Je couvre depuis plus de vingt ans l'industrie technologique "
+            "avec un œil fatigué. Mon dernier article sur nvidia blackwell "
+            "préfère encore le bourdonnement honnête des machines rétro aux "
+            "nouveautés brillantes. Martin Keller signe ce texte."
+        )
+        with self.assertRaises(ModelRetry):
+            validate_article_metadata(
+                self._context(), self._data(blurb=blurb)
+            )
 
     def test_strip_html_tags_preserves_paragraphs(self) -> None:
         self.assertEqual(

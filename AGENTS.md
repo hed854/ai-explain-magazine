@@ -48,6 +48,10 @@ placeholders.
   Access Key/Secret Key confidential. Local overrides in `assets/` are allowed.
 - **The magazine editorial prompt is owned by the user.** The CLI creates a
   blank `magazine.md` but never edits it.
+- **Language belongs to the magazine.** Each magazine is created as English
+  (default) or French, and every issue uses that language. Research stays in
+  English; the writer and metadata agent are instructed to produce the target
+  language. Language is immutable after creation.
 - **Upstream compatibility matters.** Keep `python -m aem ...` working and keep
   the public CLI shape documented in `README.md`.
 
@@ -78,12 +82,12 @@ python -m unittest discover -s tests -v
 | Command | Purpose |
 | --- | --- |
 | `python -m aem self-check [--timeout N]` | Check `.env`, endpoint, models, catalogs, DB; non-zero on errors. |
-| `python -m aem new magazine` | Prompt for a name; create DB row, directory and blank `magazine.md`. |
+| `python -m aem new magazine [--language en\|fr]` | Prompt for a name and language; create DB row, directory and blank `magazine.md`. |
 | `python -m aem new issue` | Choose magazine, article count, sources (keywords and/or URLs). |
-| `python -m aem list magazines` | Name, prompt file and editorial prompt. |
+| `python -m aem list magazines` | Name, language, prompt file and editorial prompt. |
 | `python -m aem list issues` | Issue number, status, directory, sources, authors, formats. |
-| `python -m aem list authors` | Author prompt catalog. |
-| `python -m aem list formats` | Format prompt catalog with enabled/disabled status. |
+| `python -m aem list authors [--language en\|fr]` | Author prompt catalog, including language overrides. |
+| `python -m aem list formats [--language en\|fr]` | Format prompt catalog with enabled/disabled status and language overrides. |
 | `python -m aem disable format` | Temporarily exclude a format from mapper draws for all magazines. |
 | `python -m aem enable format` | Re-enable a disabled format. |
 | `python -m aem delete issue` | Confirm, then delete DB rows + directory. |
@@ -110,6 +114,7 @@ python -m unittest discover -s tests -v
 | `aem/schemas.py` | Pydantic models used as structured outputs (`MagazinePlan`, `AuthorProfileOut`, `ArticleMetadataOut`). |
 | `aem/agents.py` | `Agent` protocol, `NotAgent`, PydanticAI adapters, mapper, research, writer, interviewer, metadata agent, reducer. |
 | `aem/pipeline.py` | `MagazinePipeline`, per-article `ArticleStep` chain, `ArticleRoute`, dry-run, status transitions. |
+| `aem/language.py` | Supported magazine languages, normalization and localization helpers. |
 | `aem/prompts.py` | Article/research prompt templates and writer/interviewer/profile/subtitle instructions. |
 | `aem/research.py` | Deterministic per-URL fetching, truncation and research Markdown rendering. |
 | `aem/metadata.py` | Deterministic title/lead extraction, validators, fallbacks, prompt hashing. |
@@ -137,7 +142,8 @@ python -m unittest discover -s tests -v
   mapper runs.
 - If article count > enabled format count, generation fails with a clear error.
 - Produces `MagazinePlan(title=..., articles=[PlannedArticle, ...])`.
-- The issue title is `"{magazine name} - Issue #{n}"`.
+- The issue title is `"{magazine name} - Issue #{n}"` in English and
+  `"{magazine name} - Numéro {n}"` in French.
 
 The pipeline validates that the mapper returned exactly one plan per article
 position and that the chosen author/format names exist.
@@ -196,8 +202,10 @@ reducer's portrait/byline/blurb block, and renders the HTML edition. Inline
 `$...$` and block `$$...$$` LaTeX are converted to MathML with
 `latex2mathml`; fenced code blocks are highlighted with Pygments. It writes
 `issue-NNN.html`, copies author portraits into `assets/portraits/`, and writes
-`assets/credits.json`. Unsplash images are hotlinked with attribution and are
-never copied. Publication failures raise `HtmlPublishError` and do not change
+`assets/credits.json`. Article image queries use two randomly selected
+keywords plus the article topic; localized titles are not used. The cover
+query uses two random keywords per article. Unsplash images are hotlinked
+with attribution and are never copied. Publication failures raise `HtmlPublishError` and do not change
 the issue status. The interface also exposes a Save as PDF action: the print
 edition clones each paginated page into one A4 sheet, scaled to fit without
 re-paginating.
@@ -210,7 +218,9 @@ Default layout (all paths overridable via env vars):
 data/
 ├── aem.db                         # SQLite: magazines, issues, articles, plans, profiles, metadata
 ├── authors/<name>.md              # filename stem = author name, content = voice prompt
+├── authors/<lang>/<name>.md       # optional language override (e.g. fr/)
 ├── formats/<name>.md              # filename stem = format name, content = format prompt
+├── formats/<lang>/<name>.md       # optional language override (e.g. fr/)
 └── library/<magazine-slug>/
     ├── magazine.md                # editorial prompt, read fresh at each generation
     └── <NNN>/
@@ -233,8 +243,13 @@ data/
 - Prompt catalogs: non-empty text files only; suffixes `""`, `.md`,
   `.markdown`, `.txt`, `.prompt`. Images (e.g. author portraits `*.png`) are
   ignored. Adding/removing files changes the catalog; no DB change needed.
+- Language overrides live in `data/authors/<lang>/` and
+  `data/formats/<lang>/`. They use the same filename stems as the base catalog
+  and are merged on top of it; missing translations fall back to the base
+  prompt. English (`en`) uses the base catalog directly.
 - SQLite migrations are **append-only**: add a new `Migration` entry to
-  `MIGRATIONS` in `aem/db.py`; never edit an applied migration.
+  `MIGRATIONS` in `aem/db.py`; never edit an applied migration. Migration v5
+  adds `magazines.language` (`en` by default).
 - Tables: `magazines`, `issues`, `articles`, `schema_migrations`,
   `author_profiles`, `article_metadata`, `disabled_formats`.
 - Deletion always goes through `storage.remove_tree`, which refuses paths
@@ -311,10 +326,15 @@ You write as {author_prompt}.
 Main sources (visit websites): {sources}
 The article should follow this format: {format_prompt}
 The article should also follow the editorial requirements: {magazine_prompt}
+Write the finished article in {language}.
 ```
 
-URLs are fetched by `ResearchStep` when present; keyword-only articles still
-forward their sources as references.
+`language` is the magazine language. `ArticleTask`, `WriteRequest`,
+`MetadataRequest`, `PlanRequest` and `AssemblyRequest` carry it so the writer,
+interviewer, metadata agent and reducer can localize their output. URLs are
+fetched by `ResearchStep` when present; keyword-only articles still forward
+their sources as references. Research prompts and `research-NN.md` stay in
+English.
 
 ## Metadata and bylines
 
@@ -330,7 +350,11 @@ forward their sources as references.
   `<author>-02.png` for female. Legacy profiles are backfilled on first use.
 - `subtitle` and `author_blurb` are generated **per article**, validated
   (subtitle 5–12 words, no title overlap; blurb 25–50 words, third person,
-  mentions the byline, references title/topic, no AI/persona mentions).
+  mentions the byline, references title/topic, no AI/persona mentions). The
+  metadata prompt receives the magazine language; fallbacks and pronoun /
+  forbidden-word validators have French variants. French author-prompt
+  overrides may change the stored prompt hash; the existing byline is kept and
+  the mismatch is logged at INFO instead of WARNING.
 - Every field has a deterministic fallback. Metadata/enrichment failures are
   logged as warnings and **must never fail an issue**.
 
@@ -388,6 +412,16 @@ useful; keep verbose payloads at DEBUG.
 - The mapper draws formats without replacement, so an issue cannot exceed the
   number of enabled format files. `disabled_formats` is global across
   magazines; disabling a format never edits its prompt file.
+- French interview output uses `Entretien avec ...` and `**Journaliste:**`;
+  both the validator and the reducer accept the French markers as well as the
+  English ones. Keep the placeholder replacement working for both.
+- The HTML publisher localizes its own reading-interface labels from
+  `magazine.language`; the reducer localizes the H1, byline (`By`/`Par`) and
+  `Journalist`/`Journaliste` replacement. Research output stays English.
+- HTML article format labels are display-only translations
+  (`terminology` → Terminologie, `pros-cons` → Pour-Contre, `diy` → Tutorial,
+  `deep-dive` → Zoom, `interview` → Entretien). Never change the stored
+  `format_name`: it is the catalog key and drives interview routing.
 - `--dry-run` must not write files or mutate the database.
 - The final issue file is `issue-NNN.md` (3-digit zero padding).
 - `spec.md` still mentions LLM mapper/reducer and a `{input.*}` prompt syntax;

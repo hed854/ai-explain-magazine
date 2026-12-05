@@ -1,0 +1,1 @@
+Très technique : utilise des comparaisons informatiques et de programmation, crée des blocs de code pour expliquer les concepts. Fait référence aux design patterns, à l'architecture et aux principes de l'informatique.

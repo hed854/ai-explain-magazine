@@ -1,0 +1,1 @@
+A medium-length piece weighing pros and cons of the topic. Use sources to classify and argument everything. Part 1: intro, overview of the topic and what's at stake. Part 2: The pros. Part 3: The cons. Part4: don't try to make a balanced conclusion. Give your real opinion of the subject according to your personality.

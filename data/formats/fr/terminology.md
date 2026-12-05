@@ -1,0 +1,1 @@
+Écris un petit texte d'introduction sur le sujet et ses enjeux. Ensuite, découpe le sujet en 10 termes techniques et explique-les un par un. 150 mots pour le texte d'introduction, 100 mots pour chaque définition.
