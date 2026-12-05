@@ -4,7 +4,6 @@
 complete magazine issue from user-supplied sources — keywords and/or URLs —
 using LM Studio for inference.
 
-![](doc/aem.png)
 
 **Designed to work on a 8GB VRAM machine:**
 
@@ -28,10 +27,10 @@ simplifies the subject) etc.
 
 ## Demo magazines !
 
-|  | Magazine | 
+|  | Read magazine | 
 | --- | --- |
 |![](doc/local-news-002-small.png) | 🇬🇧 [Local News - Issue 002](https://hed854.cloud/aem/local-news/002/) |
-|![](doc/autotune-002-small.png)| 🇫🇷 [Autotune - Numéro 001](https://hed854.cloud/aem/autotune/001/)|
+|![](doc/autotune-001-small.png)| 🇫🇷 [Autotune - Numéro 001](https://hed854.cloud/aem/autotune/001/)|
 
 ## Full documentation
 
@@ -92,6 +91,8 @@ The CLI is run with `python -m aem ...`.
 
 ⚠️ Load the models in LM Studio first! This avoids dynamic model load/unload at runtime.
 
+![](doc/lmstudio.png)
+
 ```bash
 # 0. Verify everything is ok: .env, LM Studio, prompt catalogs and the database.
 python -m aem self-check
@@ -111,6 +112,8 @@ python -m aem generate issue
 # 5. Publish the HTML5 edition next to the Markdown (no model calls).
 python -m aem generate html
 ```
+
+![](doc/aem-html.png)
 
 The issue is written to `data/library/<magazine-slug>/<issue-number>/`, with
 `issue-xxx.md`, the optional `issue-xxx.html` and `assets/`.
