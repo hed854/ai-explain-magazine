@@ -30,7 +30,7 @@ simplifies the subject) etc.
 | 🇬🇧 English  | 🇫🇷 Français | 
 | --- | --- |
 |[![](doc/local-news-002-small.png)](https://hed854.cloud/aem/local-news/002/) | [![](doc/autotune-001-small.png)](https://hed854.cloud/aem/autotune/001/)|
-t 
+
 ## Full documentation
 
 | Topic | 🇬🇧 English | 🇫🇷 Français |
