@@ -1,9 +1,7 @@
 # AEM Prototype 1
 
 **A local-first Markdown/HTML5 magazine generator**. A small [PydanticAI](https://pydantic.dev/docs/ai/overview/) pipeline writes a
-complete magazine issue from user-supplied sources — keywords and/or URLs —
-using [LM Studio](https://lmstudio.ai/developers) for inference.
-
+complete magazine issue from user-supplied sources (keywords and/or URLs) using [LM Studio](https://lmstudio.ai/developers) for inference.
 
 **Designed to work on a 8GB VRAM machine:**
 
