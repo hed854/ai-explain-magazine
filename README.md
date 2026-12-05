@@ -4,6 +4,8 @@
 complete magazine issue from user-supplied sources — keywords and/or URLs —
 using LM Studio for inference.
 
+![](doc/aem.png)
+
 **Designed to work on a 8GB VRAM machine:**
 
 - The pipeline uses a map/reduce strategy but every step is linear. Each model call finishes
@@ -28,8 +30,8 @@ simplifies the subject) etc.
 
 |  | Magazine | 
 | --- | --- |
-|!()[doc/local-news-002-small.png] | 🇬🇧 [Local News - Issue 002](https://hed854.cloud/aem/local-news/002/) |
-|!()[doc/autotune-002-small.png]| 🇫🇷 [Autotune - Numéro 001](https://hed854.cloud/aem/autotune/001/)|
+|![](doc/local-news-002-small.png) | 🇬🇧 [Local News - Issue 002](https://hed854.cloud/aem/local-news/002/) |
+|![](doc/autotune-002-small.png)| 🇫🇷 [Autotune - Numéro 001](https://hed854.cloud/aem/autotune/001/)|
 
 ## Full documentation
 
