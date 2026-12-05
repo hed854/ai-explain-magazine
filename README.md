@@ -26,6 +26,11 @@ simplifies the subject) etc.
 
 ## Demo magazines !
 
+|  | Magazine | 
+| --- | --- |
+|!()[doc/local-news-002-small.png] | 🇬🇧 [Local News - Issue 002](https://hed854.cloud/aem/local-news/002/) |
+|!()[doc/autotune-002-small.png]| 🇫🇷 [Autotune - Numéro 001](https://hed854.cloud/aem/autotune/001/)|
+
 ## Full documentation
 
 | Topic | 🇬🇧 English | 🇫🇷 Français |
