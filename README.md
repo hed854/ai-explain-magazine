@@ -27,10 +27,9 @@ simplifies the subject) etc.
 
 ## Demo magazines !
 
-|  | Read magazine | 
+| 🇬🇧 English  | 🇫🇷 Français | 
 | --- | --- |
-|![](doc/local-news-002-small.png) | 🇬🇧 [Local News - Issue 002](https://hed854.cloud/aem/local-news/002/) |
-|![](doc/autotune-001-small.png)| 🇫🇷 [Autotune - Numéro 001](https://hed854.cloud/aem/autotune/001/)|
+|[![](doc/local-news-002-small.png)](https://hed854.cloud/aem/local-news/002/) | [![](doc/autotune-001-small.png)](https://hed854.cloud/aem/autotune/001/)|
 
 ## Full documentation
 
@@ -113,7 +112,7 @@ python -m aem generate issue
 python -m aem generate html
 ```
 
-![](doc/aem-html.png)
+![](doc/aem-generate.png)
 
 The issue is written to `data/library/<magazine-slug>/<issue-number>/`, with
 `issue-xxx.md`, the optional `issue-xxx.html` and `assets/`.
