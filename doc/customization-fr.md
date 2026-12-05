@@ -2,18 +2,17 @@
 
 [🇬🇧 English version](customization-en.md)
 
-Ce guide couvre les éléments d'un numéro que vous contrôlez : prompts, voix
-d'auteurs, formats, portraits, ligne éditoriale et pipeline lui-même.
+AEM peut être facilement customizé. Vous pouvez contrôler: les prompts,
+les voix des auteurs, les formats d'articles, les portraits, la ligne
+éditoriale du magazine et la pipeline elle-même.
 
 ## Catalogues de prompts
 
-Les prompts d'auteurs et de formats sont de simples fichiers texte ; **le nom
-du fichier (sans extension) est le nom du catalogue**, et le contenu du
-fichier est le prompt.
+Les prompts d'auteurs et de formats sont de simples fichiers texte. 
 
 | Catalogue | Répertoire | Exemple |
 | --- | --- | --- |
-| Auteurs (voix) | `data/authors/<nom>.md` | `data/authors/detective.md` |
+| Auteurs | `data/authors/<nom>.md` | `data/authors/detective.md` |
 | Formats | `data/formats/<nom>.md` | `data/formats/deep-dive.md` |
 
 Règles :
@@ -25,38 +24,18 @@ Règles :
   chargeur de catalogue.
 - Ajouter, renommer ou supprimer un fichier change le catalogue ; aucune
   modification de la base n'est nécessaire.
-- Les formats étant tirés sans remise, un numéro ne peut pas dépasser le
-  nombre de fichiers de formats non vides.
-
-Le dépôt fournit ces stubs :
-
-- `data/authors/it-teacher.md`
-- `data/authors/golden-retriever.md`
-- `data/authors/detective.md`
-- `data/authors/socratic-cat.md`
-- `data/authors/tinkerer.md`
-- `data/formats/terminology.md`
-- `data/formats/deep-dive.md`
-- `data/formats/interview.md`
 
 ## Portraits et bylines d'auteurs
 
-Chaque auteur peut fournir deux portraits :
+Chaque auteur peut être complété de deux portraits :
 
-- `<auteur>-01.png` pour une byline masculine,
-- `<auteur>-02.png` pour une byline féminine.
+- `<auteur>-01.png` pour le sexe masculin,
+- `<auteur>-02.png` pour le sexe féminin.
 
 L'étape metadata génère un nom humain plausible une fois par voix d'auteur, le
 stocke dans la table `author_profiles` et en déduit le sexe implicite. Le
 portrait correspondant est ensuite sélectionné. Le nom reste stable d'un
-numéro à l'autre. Si le fichier de prompt de l'auteur change, le profil stocké
-est conservé et un avertissement est journalisé. Les profils hérités sont
-complétés à la première utilisation.
-
-La biographie d'auteur est générée pour chaque article à partir de son titre
-et de son sujet ; elle n'est pas mise en cache par auteur. Chaque champ de
-métadonnées dispose d'un repli déterministe, donc un échec d'enrichissement ne
-fait jamais échouer un numéro.
+numéro à l'autre. 
 
 ## Le prompt éditorial du magazine
 
@@ -67,7 +46,7 @@ appartient.
 
 ## Comment le prompt du writer est consolidé
 
-Pour chaque article, le writer reçoit exactement cette forme de prompt :
+Pour chaque article, le writer reçoit exactement ce template de prompt :
 
 ```text
 Write an article about {topic} ({keywords}).
@@ -85,24 +64,20 @@ les résume d'abord, puis ajoute les résumés réussis au prompt du writer ;
 sinon les URLs sont transmises comme références.
 
 La construction des prompts vit dans `aem/prompts.py`
-(`build_article_prompt` / `format_sources`). Gardez-la à cet endroit.
+(`build_article_prompt` / `format_sources`).
 
 ## Routage des formats
 
 `WriteStep` route le format `interview` vers l'Interviewer Agent (IBM Granite)
-et tous les autres formats vers le Writer Agent (Gemma 12B QAT). Le routeur
+et tous les autres formats vers le Writer Agent (Gemma 4 QAT). Le routeur
 est configuré avec des entrées `ArticleRoute` dans `aem/cli.py` ; une route de
 repli (`formats=None`) est obligatoire.
 
-Pour envoyer un autre format à l'interviewer, ajoutez son nom au frozenset :
+## Composition de la pipeline
 
-```python
-ArticleRoute(interviewer, frozenset({"interview", "dialogue"}))
-```
+⚠️ Dans une version future, une UI permettra d'éditer facilement la pipeline
 
-## Composition du pipeline
-
-Le pipeline est composé en Python dans `aem/cli.py` ; il n'existe pas de
+La pipeline est composée en Python dans `aem/cli.py` ; il n'existe pas de
 format de configuration externe. `PipelineSteps` contient le mapper, les
 étapes par article ordonnées et le reducer :
 
@@ -130,7 +105,7 @@ planifiée et les éventuelles notes de recherche produites par un
 `ResearchStep` antérieur.
 
 `ResearchStep` récupère séquentiellement chaque URL de `ArticleTask.urls`,
-appelle le modèle de recherche une fois par URL, écrit `research-NN.md` de
+appelle le modèle de recherche une fois par URL, écrit `research-xx.md` de
 façon atomique et ne transmet au writer que les résumés réussis. Le modèle ne
 choisit jamais les sources, leur ordre, les titres ou les noms de fichiers.
 

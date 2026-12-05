@@ -1442,7 +1442,11 @@ def publish_issue_html(
     refresh_images: bool = False,
     cover_query: str | None = None,
 ) -> PublishResult:
+<<<<<<< HEAD
     """Publish ``index.html`` next to the assembled Markdown issue."""
+=======
+    """Publish ``issue-xxx.html`` next to the assembled Markdown issue."""
+>>>>>>> 68354d4 (fix(aem): human pass on doc)
     if not issue.markdown_path.is_file():
         raise HtmlPublishError(
             f"No Markdown issue found at {issue.markdown_path}. "

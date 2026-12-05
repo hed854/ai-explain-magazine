@@ -2,9 +2,8 @@
 
 [🇫🇷 Version française](architecture-fr.md)
 
-AEM Prototype 1 is a local-first Markdown magazine generator. A small
-PydanticAI pipeline writes a complete issue from user-supplied sources, using
-an OpenAI-compatible local server (LM Studio by default).
+AEM Prototype 1 is a local-first Markdown/HTML5 magazine generator. 
+A small PydanticAI pipeline writes a complete issue from user-supplied sources, using LMStudio.
 
 ## Pipeline at a glance
 
@@ -17,9 +16,9 @@ flowchart TD
     A1 --> Reducer["Reducer<br/>(deterministic, NotAgent)"]
     A2 --> Reducer
     AN --> Reducer
-    Reducer --> Markdown["issue-NNN.md"]
+    Reducer --> Markdown["issue-xxx.md"]
     Markdown --> HTML["generate html<br/>(deterministic, no LLM)"]
-    HTML --> Output["issue-NNN.html + assets/"]
+    HTML --> Output["issue-xxx.html + assets/"]
 ```
 
 The pipeline is deliberately linear:
@@ -53,16 +52,16 @@ Each step receives and returns an `ArticleContext` (`task`, `research`,
 
 - **`ResearchStep`** — for each URL source, fetches the page
   deterministically, then asks Granite for one summary per URL. Successful
-  summaries are written to `research-NN.md` and appended to the writer prompt.
+  summaries are written to `research-xx.md` and appended to the writer prompt.
   Articles without URLs skip this step. A research failure is recorded but
   never fails the issue.
 - **`WriteStep`** — routes the `interview` format to the **Interviewer Agent**
-  (IBM Granite) and every other format to the **Writer Agent** (Gemma 12B QAT).
+  (IBM Granite) and every other format to the **Writer Agent** (Gemma 4 QAT).
   Routing goes through `ArticleRoute`; exactly one fallback route
   (`formats=None`) is required.
 - **`MetadataStep`** — runs the **Metadata Agent** (Granite 4 tiny by default)
-  after the draft. It extracts the title and lead deterministically, generates
-  the subtitle and the **per-article author blurb**, and assigns a **stable
+  after the draft. It extracts the title and lead, generates the subtitle
+  and the **per-article author blurb**, and assigns a **stable
   fake byline** generated once per author voice and persisted. The name's
   implied sex selects the matching portrait.
 
@@ -72,10 +71,7 @@ Each step receives and returns an `ArticleContext` (`task`, `research`,
 - Renders each article with its portrait, `*By {display_name}*` and its blurb.
 - For interviews, replaces the line-leading `**Journalist:**` marker with
   `**{display_name}:**` (fenced code is untouched).
-- Does not render the subtitle or the copied lead: the article already
-  contains its opening paragraph, and those fields are reserved for a future
-  table of contents.
-- Writes the final Markdown atomically to `issue-NNN.md`.
+- Writes the final Markdown atomically to `issue-xxx.md`.
 
 ## Agent contract
 
@@ -85,7 +81,7 @@ Every pipeline stage implements the same minimal interface:
 await agent.run(request) -> AgentResult[output]
 ```
 
-- `NotAgent` wraps a pure sync function for deterministic stages (mapper,
+- `NotAgent` wraps a sync function for deterministic stages (mapper,
   reducer).
 - `PydanticAgent` adapts a PydanticAI agent. It logs the prompt at INFO and
   the model output at DEBUG, strips one outer Markdown code fence, and
@@ -99,8 +95,6 @@ await agent.run(request) -> AgentResult[output]
 
 - **The pipeline is linear and sequential.** Writers are never run in
   parallel; each model call must finish before the next starts.
-- **`spec.md` is the original brief, not always the current truth.** In the
-  implementation, the mapper and the reducer are deterministic `NotAgent`s.
 - **Generated Markdown is never stored in SQLite.** Only magazine, issue,
   article, source, plan and prompt metadata live in the database.
 - **The HTML edition is a deterministic post-generation step.** It is not an

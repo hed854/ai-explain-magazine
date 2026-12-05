@@ -2,15 +2,15 @@
 
 [🇬🇧 English version](technical-reference-en.md)
 
-Cette référence couvre le stockage, la configuration, la journalisation,
-l'édition HTML, Unsplash, les tests et Docker. Pour le pipeline lui-même, voir
+Cette référence couvre le stockage, la configuration, le logging,
+l'édition HTML, Unsplash, les tests et Docker. Pour la pipeline en elle-même, voir
 [architecture-fr.md](architecture-fr.md) ; pour les prompts et catalogues, voir
 [customization-fr.md](customization-fr.md).
 
 ## Référence du stockage
 
 Arborescence par défaut (tous les chemins sont surchargeables par variables
-d'environnement) :
+d'environnement):
 
 ```text
 data/
@@ -20,9 +20,9 @@ data/
 └── library/<magazine-slug>/
     ├── magazine.md                # prompt éditorial, relu à chaque génération
     └── <NNN>/
-        ├── issue-NNN.md           # Markdown final (pas en base)
-        ├── issue-NNN.html         # édition HTML5 (après generate html)
-        ├── research-NN.md         # résumés d'URL par article (si URLs fournies)
+        ├── issue-xxx.md           # Markdown final (pas en base)
+        ├── issue-xxx.html         # édition HTML5 (après generate html)
+        ├── research-xx.md         # résumés d'URL par article (si URLs fournies)
         ├── assets/
         │   ├── credits.json       # crédits Unsplash/images locales
         │   ├── portraits/         # portraits d'auteurs copiés
@@ -30,12 +30,22 @@ data/
         └── generation.log         # recréé au début de chaque génération
 ```
 
-- **Base SQLite** : `data/aem.db` par défaut. Les migrations de schéma sont
-  appliquées automatiquement au démarrage et suivies dans la table
-  `schema_migrations`. Les migrations sont **append-only** : ajoutez une
-  nouvelle entrée `Migration` dans `MIGRATIONS` de `aem/db.py` ; ne modifiez
-  jamais une migration déjà appliquée.
-- **Magazines** : `data/library/<magazine-slug>/`. Le prompt éditorial vit dans
+**Database**
+
+**Base SQLite** : `data/aem.db` par défaut. Les migrations de schéma sont
+appliquées automatiquement au démarrage et suivies dans la table
+`schema_migrations`. Les migrations sont **append-only** : ajoutez une
+nouvelle entrée `Migration` dans `MIGRATIONS` de `aem/db.py` ; ne modifiez
+jamais une migration déjà appliquée.
+
+- La base ne stocke ni le Markdown, ni le HTML, ni les crédits d'image
+- La base stocke les prompts, les sujets, les sources (URL, keywords), les
+  auteurs et les formats choisis, les metadata d'article (titre, sous-titre, 
+  lead, etc)
+
+**Filesystem**
+
+- **Magazines** : `data/library/<magazine-slug>/`. Le prompt éditorial est dans
   `magazine.md` à la racine du magazine et est relu depuis le disque à chaque
   génération.
 - **Numéros** : `data/library/<magazine-slug>/<NNN>/`, où `NNN` est le numéro
@@ -44,30 +54,14 @@ data/
   de l'auteur ; le contenu est le prompt de voix.
 - **Prompts de formats** : `data/formats/<nom>.md`. Mêmes règles que les
   auteurs.
-- Le Markdown généré n'est **pas** stocké dans SQLite. Les prompts d'articles,
-  topics, sources, auteurs et formats choisis sont stockés dans SQLite.
-  L'édition HTML et les crédits d'images sont aussi des artefacts du système
-  de fichiers.
-- **Édition HTML** : `issue-NNN.html` et `assets/` vivent dans le répertoire du
+- **Édition HTML** : `issue-xxx.html` et `assets/` vivent dans le répertoire du
   numéro. `assets/credits.json` enregistre les photos Unsplash sélectionnées et
   leur attribution ; `assets/portraits/` contient les portraits d'auteurs
   copiés. Les surcharges locales optionnelles sont `assets/cover.*` et
   `assets/article-NN.*`.
-- **Profils d'auteurs** : faux noms d'affichage stables, sexe déduit et chemins
-  de portraits par voix d'auteur, stockés dans la table `author_profiles` pour
-  ne jamais changer entre les numéros.
-- **Métadonnées d'articles** : titre, sous-titre, lead copié, biographie
-  d'auteur par article et instantané du portrait sont stockés dans la table
-  `article_metadata`.
 - **Portraits d'auteurs** : `data/authors/<nom>-01.png` pour un homme et
   `<nom>-02.png` pour une femme. Le chargeur de catalogue ignore les images.
 
-Les tables sont `magazines`, `issues`, `articles`, `schema_migrations`,
-`author_profiles` et `article_metadata`. La suppression passe toujours par
-`storage.remove_tree`, qui refuse les chemins hors de la racine de la
-bibliothèque ; conservez cette garde. Les écritures finales utilisent
-`write_text_atomic` (fichier temporaire + `os.replace`) ; les helpers binaires
-et de copie sont `write_bytes_atomic` et `copy_file_atomic`.
 
 ## Référence de configuration
 
@@ -100,17 +94,14 @@ depuis le répertoire de travail ou un parent.
 | `AEM_FORMATS_DIR` | `<data>/formats` | Prompts de formats. |
 | `AEM_DB_PATH` | `<data>/aem.db` | Fichier SQLite. |
 
-Les paramètres de modèle PydanticAI transmettent `timeout` et `max_retries`.
-Sans cela, le délai par défaut de 600 s du SDK OpenAI couperait silencieusement
-la génération locale.
-
 ## Paramètres de recherche
 
 Lorsqu'un article a des URLs sources, l'étape de recherche récupère chaque URL
 avec l'helper web-fetch local de PydanticAI et demande au modèle de recherche
-un résumé par URL. Elle écrit `research-NN.md` à côté de `generation.log` et
-transmet les résumés réussis au writer. Les articles avec seulement des
-mots-clés sautent la recherche.
+un résumé par URL. Elle écrit `research-xx.md` dans le répertoire du numéro et
+transmet les résumés réussis au writer. 
+
+Pas de recherche quand l'article a seulement des keywords
 
 | Paramètre | Défaut | Signification |
 | --- | --- | --- |
@@ -123,30 +114,25 @@ mots-clés sautent la recherche.
 La recherche est déterministe autour du modèle : Python choisit les URLs,
 l'ordre, la troncature, les titres et le nom de fichier ; Granite ne résume
 qu'une source à la fois. Un échec de récupération ou de résumé est enregistré
-dans `research-NN.md` et ne fait pas échouer le numéro. La récupération
+dans `research-xx.md` et ne fait pas échouer le numéro. La récupération
 intégrée utilise l'extra `web-fetch` de PydanticAI (installé par
 `requirements.txt`) et `markdownify`, donc les pages uniquement JavaScript
 peuvent produire peu de texte.
 
-## Délais de génération
+## Timeout de génération
+
+⚠️ Important pour l'exécution en local 
 
 Chaque requête writer/interviewer a un délai par tentative :
 
 | Paramètre | Défaut | Signification |
 | --- | --- | --- |
-| `AEM_GENERATION_TIMEOUT` | `1800` | Secondes autorisées pour une requête modèle. Augmentez-le sur matériel lent (une machine à 8 Go de VRAM peut nécessiter 3600 ou plus). |
-| `AEM_GENERATION_RETRIES` | `0` | Tentatives par requête. Gardez `0` : réessayer après un timeout relance tout l'article depuis le début. |
+| `AEM_GENERATION_TIMEOUT` | `1800` | Secondes autorisées pour une requête modèle. Augmentez-le sur matériel lent. |
+| `AEM_GENERATION_RETRIES` | `0` | Tentatives par requête. Gardez `0` sinon à chaque timeout, LMStudio reprend l'article de zéro |
 
-Les deux sont transmis à PydanticAI comme paramètres de modèle. Sans eux, le
-SDK OpenAI utilise un timeout de 600 secondes et réessaie deux fois : une
-génération locale longue est silencieusement coupée au bout de 30 minutes et le
-pipeline remonte `ModelTimeoutError` (visible dans `generation.log` alors que
-LM Studio continue de générer). Si vos articles prennent plus de temps,
-augmentez `AEM_GENERATION_TIMEOUT`.
+## Logging
 
-## Journalisation
-
-`AEM_LOG_LEVEL` définit le seuil des journaux console et fichier :
+`AEM_LOG_LEVEL` définit le seuil des log console et fichier :
 
 | Niveau | Contenu |
 | --- | --- |
@@ -155,14 +141,11 @@ augmentez `AEM_GENERATION_TIMEOUT`.
 | `INFO` | Affectations du mapper (topic, auteur, format), agent actif, prompts writer/interviewer, tailles URL/prompt de recherche, durées des étapes, grandes étapes du pipeline. Défaut. |
 | `DEBUG` | Tout le reste : prompts de recherche complets, sortie du modèle, opérations SQL. |
 
-`configure_logging` attache un `RichHandler` et, pour une génération réelle, un
-handler fichier au logger `aem`. Chaque numéro écrit `generation.log` dans son
-répertoire de travail ; le journal est tronqué et recréé au début de chaque
-exécution. Le niveau s'applique à ce fichier et à la sortie console Rich.
+Note: le log du numéro est tronqué et recréé au début de chaque nouvelle exécution
 
 ## Édition HTML5
 
-`python -m aem generate html` publie un lecteur HTML5 à côté du numéro
+`python -m aem generate html` publie une version HTML5 à côté du numéro
 Markdown :
 
 ```text
@@ -176,7 +159,7 @@ data/library/<magazine-slug>/<NNN>/
     └── cover.jpg, article-01.jpg   # surcharges locales optionnelles
 ```
 
-L'éditeur est déterministe et n'appelle jamais de LLM. Il lit `issue-NNN.md`,
+L'éditeur est déterministe et n'appelle jamais de LLM. Il lit `issue-xxx.md`,
 charge les lignes d'articles et `article_metadata`, découpe le Markdown aux
 titres d'articles connus, retire le bloc portrait/byline/biographie du reducer
 et rend l'édition HTML. Les échecs de publication lèvent `HtmlPublishError` et
@@ -223,11 +206,10 @@ AEM_UNSPLASH_ACCESS_KEY=your-access-key
 # AEM_UNSPLASH_CACHE_DIR=data/cache/unsplash
 ```
 
-Seule l'**Access Key** est nécessaire. La Secret Key sert aux flux OAuth et ne
-doit pas être placée dans ce projet. Les règles de l'API Unsplash imposent à
+Seule l'**Access Key** est nécessaire. Les règles de l'API Unsplash imposent à
 l'application de :
 
-- lier à chaud les URLs d'images renvoyées par l'API (l'édition ne copie jamais
+- hot-linker les URLs d'images renvoyées par l'API (l'édition ne copie jamais
   les photos Unsplash dans `assets/`) ;
 - déclencher l'endpoint de téléchargement de chaque photo sélectionnée ;
 - créditer le photographe et Unsplash avec des liens UTM.
@@ -273,16 +255,6 @@ réseau :
 ```bash
 python -m unittest discover -s tests -v
 ```
-
-Ils couvrent les migrations, le stockage, la consolidation des prompts, les
-transactions numéro/article, la suppression en cascade, les tirages aléatoires
-du mapper, l'épuisement des formats, le routage interviewer, l'ordre des étapes
-par article, la récupération/résumé déterministe de la recherche, le passage
-recherche->writer, le pass-through des métadonnées, le comportement du
-dry-run, l'ordre linéaire, la concaténation du reducer, le filtrage des
-niveaux de log, les transitions de statut, la gestion d'échec, le parsing et
-l'échappement des articles HTML, les replis d'images, les surcharges locales,
-et le client Unsplash (recherche/cache/attribution).
 
 ## Docker
 

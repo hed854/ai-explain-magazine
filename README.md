@@ -1,18 +1,34 @@
 # AEM Prototype 1
 
-A local-first Markdown magazine generator. A small PydanticAI pipeline writes a
+**A local-first Markdown/HTML5 magazine generator**. A small PydanticAI pipeline writes a
 complete magazine issue from user-supplied sources — keywords and/or URLs —
-using an OpenAI-compatible local server (LM Studio by default).
+using LM Studio for inference.
 
-The pipeline is linear: a deterministic mapper assigns authors and formats,
-each article runs a research → writing → metadata chain, and a deterministic
-reducer assembles `issue-NNN.md`. Each model call finishes before the next one
-starts, so an 8 GB VRAM machine is enough. An optional deterministic step then
-publishes an HTML5 edition.
+**Designed to work on a 8GB VRAM machine:**
 
-## Documentation
+- The pipeline uses a map/reduce strategy but every step is linear. Each model call finishes
+before the next one starts.
+- Uses small and fast models (MOE-type Gemma 4 E2B and Mamba architecture IBM Granite)
+- Use of deterministic steps (the `NotAgent` class) to conserve resources
+  - mapper assigns authors and formats
+  - reducer assembles the final `issue-xxx.md`
+- Each article is written by models. It runs a research → writing → metadata chain.
 
-| Topic | English | Français |
+**The magazine is customizable:**
+
+To avoid the boring "AI-generated" reading experience, AEM draws a different author and format
+for each article to be written. These authors & formats are completely customizable.
+
+- **Authors:** writing style and personality. The IT Teacher (explains with code),
+the Detective (literary style and uses the mystery angle), the Golden Retriever (gen Z speak,
+simplifies the subject) etc.
+- **Formats:** article formats. Currently ships with "deep dive", "terminology" and "interview"
+
+## Demo magazines !
+
+## Full documentation
+
+| Topic | 🇬🇧 English | 🇫🇷 Français |
 | --- | --- | --- |
 | Architecture, agents, design constraints | [Architecture](doc/architecture-en.md) | [Architecture](doc/architecture-fr.md) |
 | Authors, formats, prompts, pipeline extension | [Customization](doc/customization-en.md) | [Personnalisation](doc/customization-fr.md) |
@@ -22,14 +38,15 @@ publishes an HTML5 edition.
 
 - Python 3.11+ (tested with 3.13).
 - LM Studio, or any OpenAI-compatible endpoint, serving:
-  - a writer model such as Gemma 12B QAT,
-  - an interviewer model such as IBM Granite,
-  - a research model such as IBM Granite (defaults to the interviewer model).
+  - a writer model, good at writing long articles (Gemma 4 12B recommended)
+  - an interviewer model, good at following instructions (IBM Granite used without much success),
+  - a research model, good at summarizing and long context (IBM Granite).
+  - a metadata model, with high speed for small tasks (IBM Granite)
 - No internet access is required by the app itself, except for:
   - the optional research step when an article has URL sources,
   - the optional Unsplash photo search used by the HTML edition.
 
-## Install
+## How to install
 
 ```bash
 python -m venv .venv
@@ -48,14 +65,16 @@ shown in LM Studio:
 cp .env.example .env
 ```
 
+Recommended .env for 8GB VRAM GPU
+
 ```dotenv
 AEM_BASE_URL=http://localhost:1234/v1
 AEM_API_KEY=lm-studio
-AEM_INTERVIEWER_MODEL=ibm/granite-3.3-8b-instruct
-AEM_WRITER_MODEL=google/gemma-3-12b
+AEM_INTERVIEWER_MODEL=ibm/granite-4-h-tiny
+AEM_WRITER_MODEL=gemma-4-e2b-it-qat
 AEM_METADATA_MODEL=ibm/granite-4-h-tiny
-AEM_RESEARCH_MODEL=ibm/granite-3.3-8b-instruct
-AEM_GENERATION_TIMEOUT=1800
+AEM_RESEARCH_MODEL=ibm/granite-4-h-tiny
+AEM_GENERATION_TIMEOUT=3600
 AEM_GENERATION_RETRIES=0
 AEM_LOG_LEVEL=INFO
 ```
@@ -64,31 +83,30 @@ The CLI is run with `python -m aem ...`.
 
 ## Quick start
 
+⚠️ Load the models in LM Studio first! This avoids dynamic model load/unload at runtime.
+
 ```bash
-# 0. Verify .env, LM Studio, prompt catalogs and the database.
+# 0. Verify everything is ok: .env, LM Studio, prompt catalogs and the database.
 python -m aem self-check
 
 # 1. Create a magazine. Choose a name, e.g. "AI Explain Magazine".
 python -m aem new magazine
 
 # 2. Put the editorial line in the generated prompt file, e.g. "tech magazine":
-#    data/library/ai-explain-magazine/magazine.md
+vim data/library/ai-explain-magazine/magazine.md
 
-# 3. Create an issue and supply sources for each article.
+# 3. Create an issue and supply sources (keywords, URLs) for each article.
 python -m aem new issue
 
-# 4. Inspect the consolidated article prompts without generating anything.
-python -m aem generate issue --dry-run
-
-# 5. Run the full pipeline.
+# 4. Run the full pipeline.
 python -m aem generate issue
 
-# 6. Publish the HTML5 edition next to the Markdown (no model calls).
+# 5. Publish the HTML5 edition next to the Markdown (no model calls).
 python -m aem generate html
 ```
 
 The issue is written to `data/library/<magazine-slug>/<issue-number>/`, with
-`issue-NNN.md`, the optional `issue-NNN.html` and `assets/`.
+`issue-xxx.md`, the optional `issue-xxx.html` and `assets/`.
 
 ## Commands
 
@@ -105,7 +123,7 @@ The issue is written to `data/library/<magazine-slug>/<issue-number>/`, with
 | `python -m aem delete issue` | Delete an issue's database rows and working directory, after a warning. |
 | `python -m aem delete magazine` | Delete a magazine, all its issues from the database and the whole directory, after a big warning. |
 | `python -m aem generate issue` | Run the mapper, each article's step chain sequentially (research, writing, metadata), then the reducer. |
-| `python -m aem generate html` | Build `issue-NNN.html` and `assets/` from an existing Markdown issue; no model calls. |
+| `python -m aem generate html` | Build `issue-xxx.html` and `assets/` from an existing Markdown issue; no model calls. |
 | `python -m aem generate issue --dry-run` | Run only the mapper and print the consolidated article prompts. Writes no file and changes nothing in the database. |
 | `python -m aem generate issue --skip-check` | Skip the LM Studio reachability preflight. |
 | `python -m aem generate html --no-images` | Skip Unsplash; use local overrides or placeholders. |
@@ -140,7 +158,7 @@ format to every article.
 
 1. the mapper draws authors and formats;
 2. for each article, in order: research (if URLs), writing, metadata;
-3. the reducer assembles `issue-NNN.md`.
+3. the reducer assembles `issue-xxx.md`.
 
 The issue status moves from `draft` to `generating`, then to `generated` (with
 `generated_at`) or `failed` on error. Regenerating an already-generated issue

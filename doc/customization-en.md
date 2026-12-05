@@ -2,17 +2,16 @@
 
 [🇫🇷 Version française](customization-fr.md)
 
-This guide covers the parts of an issue you control: prompts, author voices,
-formats, portraits, the editorial line and the pipeline itself.
+AEM can be easily customized. You can control: formats, portraits, 
+the editorial line and the pipeline itself.
 
 ## Prompt catalogs
 
-Author and format prompts are plain text files; the **filename stem is the
-catalog name**, and the file content is the prompt.
+Author and format prompts are plain text files.
 
 | Catalog | Directory | Example |
 | --- | --- | --- |
-| Authors (voices) | `data/authors/<name>.md` | `data/authors/detective.md` |
+| Authors | `data/authors/<name>.md` | `data/authors/detective.md` |
 | Formats | `data/formats/<name>.md` | `data/formats/deep-dive.md` |
 
 Rules:
@@ -23,36 +22,17 @@ Rules:
 - Images (such as author portraits) are ignored by the catalog loader.
 - Adding, renaming or removing files changes the catalog; no database change
   is needed.
-- Because formats are drawn without replacement, an issue cannot exceed the
-  number of non-empty format files.
-
-The repository ships these stubs:
-
-- `data/authors/it-teacher.md`
-- `data/authors/golden-retriever.md`
-- `data/authors/detective.md`
-- `data/authors/socratic-cat.md`
-- `data/authors/tinkerer.md`
-- `data/formats/terminology.md`
-- `data/formats/deep-dive.md`
-- `data/formats/interview.md`
 
 ## Author portraits and bylines
 
 Each author can ship two portraits:
 
-- `<author>-01.png` for a male byline,
-- `<author>-02.png` for a female byline.
+- `<author>-01.png` for male sex,
+- `<author>-02.png` for female sex.
 
 The metadata step generates a plausible human name once per author voice,
 stores it in the `author_profiles` table, and infers its implied sex. The
-matching portrait is then selected. The name is stable across issues. If an
-author prompt file changes, the stored profile is kept and a warning is
-logged. Legacy profiles are backfilled on first use.
-
-The per-article author blurb is generated for each article from its title and
-topic; it is not cached per author. Every metadata field has a deterministic
-fallback, so enrichment failures never fail an issue.
+matching portrait is then selected. The name is stable across issues.
 
 ## The magazine editorial prompt
 
@@ -80,22 +60,18 @@ summaries to the writer prompt; otherwise the URLs are forwarded as
 references.
 
 Prompt construction lives in `aem/prompts.py`
-(`build_article_prompt` / `format_sources`). Keep it there.
+(`build_article_prompt` / `format_sources`).
 
 ## Format routing
 
 `WriteStep` routes the `interview` format to the Interviewer Agent (IBM
-Granite) and every other format to the Writer Agent (Gemma 12B QAT). The
+Granite) and every other format to the Writer Agent (Gemma 4 QAT). The
 router is configured with `ArticleRoute` entries in `aem/cli.py`; exactly one
 fallback route (`formats=None`) is required.
 
-To send another format to the interviewer, add its name to the frozenset:
-
-```python
-ArticleRoute(interviewer, frozenset({"interview", "dialogue"}))
-```
-
 ## Pipeline composition
+
+⚠️ In a future version of AEM, an UI will facilitate pipeline edition
 
 The pipeline is composed in Python in `aem/cli.py`; there is no external
 configuration format. `PipelineSteps` holds the mapper, the ordered per-article
@@ -124,7 +100,7 @@ writer receives a `WriteRequest` containing the planned `ArticleTask` and any
 research notes produced by an earlier `ResearchStep`.
 
 `ResearchStep` fetches every URL in `ArticleTask.urls` sequentially, calls the
-research model once per URL, writes `research-NN.md` atomically, and passes
+research model once per URL, writes `research-xx.md` atomically, and passes
 only successful summaries to the writer. The model never chooses sources,
 their order, headings or filenames.
 
