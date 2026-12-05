@@ -8,7 +8,7 @@ A magazine issue is composed of articles and a "magazine prompt":
 
 Internally, "AEM Prototype 1" is a PydanticAI agent pipeline + a Rich CLI
 - mapper agent (IBM Granite): decides the general magazine topics and dispatches prompts to writer agents
-- writer agent (Gemma 12B QAT): writes an article with an "article prompt" (containing topic, sources, article format, author voice). 
+- writer agent (Gemma 4 QAT): writes an article with an "article prompt" (containing topic, sources, article format, author voice). 
 - reducer agent (IBM Granite): starts once it gathers all the writer agents output. Creates the whole magazine from the generated articles in markdown format.
 Important: the pipeline is linear. If there are 2 articles, you must execute mapper, writer 1, writer 2, then reducer. Don't execute writers in parallel because the program will be run on a small 8GB VRAM LMstudio machine.
 
