@@ -2,12 +2,10 @@
 
 [🇬🇧 English version](architecture-en.md)
 
-AEM Prototype 1 est un générateur de magazine Markdown local-first. Un petit
-pipeline PydanticAI écrit un numéro complet à partir de sources fournies par
-l'utilisateur, en interrogeant un serveur local compatible OpenAI (LM Studio
-par défaut).
+AEM Prototype 1 est un générateur de magazine Markdown/HTML5 local-first. 
+Une pipeline PydanticAI écrit un numéro complet à partir de sources fournies par l'utilisateur, en interrogeant LMStudio.
 
-## Le pipeline en un coup d'œil
+## Le pipeline en bref
 
 ```mermaid
 flowchart TD
@@ -18,20 +16,20 @@ flowchart TD
     A1 --> Reducer["Reducer<br/>(déterministe, NotAgent)"]
     A2 --> Reducer
     AN --> Reducer
-    Reducer --> Markdown["issue-NNN.md"]
+    Reducer --> Markdown["issue-xxx.md"]
     Markdown --> HTML["generate html<br/>(déterministe, sans LLM)"]
-    HTML --> Output["issue-NNN.html + assets/"]
+    HTML --> Output["issue-xxx.html + assets/"]
 ```
 
-Le pipeline est délibérément linéaire :
+Le pipeline est délibérément laissée linéaire :
 
 ```text
 mapper -> étapes article 1 -> ... -> étapes article N -> reducer
 ```
 
 Les writers ne tournent jamais en parallèle. Chaque appel modèle doit se
-terminer avant le suivant, ce qui maintient l'empreinte mémoire adaptée à une
-machine de ~8 Go de VRAM.
+terminer avant le suivant, ce qui permet de garder l'empreinte mémoire
+tolérable pour une machine de 8 Go de VRAM.
 
 ## Les étapes
 
@@ -41,9 +39,8 @@ machine de ~8 Go de VRAM.
   formats.
 - Topic = premier mot-clé fourni (ou hôte de la première URL).
 - Keywords = tous les mots-clés fournis (ou hôtes des URLs).
-- Tire les voix d'auteurs **avec remise** (la même voix peut signer deux
-  articles).
-- Tire les formats **sans remise**.
+- Fait le tirage des voix d'auteurs **avec remise** (la même voix peut signer deux articles).
+- Fait le tirage des formats **sans remise**.
 - Échoue avec une erreur claire (`MapperError`) si le numéro compte plus
   d'articles que de formats disponibles.
 - Produit un `MagazinePlan` contenant le titre du numéro et les articles
@@ -56,31 +53,28 @@ Chaque étape reçoit et retourne un `ArticleContext` (`task`, `research`,
 
 - **`ResearchStep`** — pour chaque URL source, récupère la page de façon
   déterministe, puis demande à Granite un résumé par URL. Les résumés réussis
-  sont écrits dans `research-NN.md` et ajoutés au prompt du writer. Les
+  sont écrits dans `research-xx.md` et ajoutés au prompt du writer. Les
   articles sans URL sautent cette étape. Un échec de recherche est enregistré
   mais ne fait jamais échouer le numéro.
 - **`WriteStep`** — route le format `interview` vers l'**Interviewer Agent**
   (IBM Granite) et tous les autres formats vers le **Writer Agent**
-  (Gemma 12B QAT). Le routage passe par `ArticleRoute` ; une route de repli
+  (Gemma 4 QAT). Le routage passe par `ArticleRoute` ; une route de repli
   (`formats=None`) est obligatoire.
 - **`MetadataStep`** — exécute le **Metadata Agent** (Granite 4 tiny par
-  défaut) après la rédaction. Il extrait le titre et le lead de façon
-  déterministe, génère le sous-titre et la **biographie d'auteur propre à
-  l'article**, et attribue une **byline stable** générée une fois par voix
-  d'auteur puis persistée. Le sexe implicite du nom détermine le portrait
-  utilisé.
+  défaut) après la rédaction. Extrait le titre et le lead, génère le
+  sous-titre et la biographie d'auteur propre à l'article, et attribue une
+  **byline stable** générée une fois par voix d'auteur puis persistée.
+  Détermine également le portrait utilisé en fonction du sexe de l'auteur.
 
 ### 3. Reducer — déterministe (`concatenate_articles`)
 
 - Écrit un H1 avec le nom du magazine et le numéro du numéro.
-- Rend chaque article avec son portrait, `*By {display_name}*` et sa
+- Génère chaque article avec son portrait, `*By {display_name}*` et sa
   biographie.
 - Pour les interviews, remplace le marqueur `**Journalist:**` en début de
   ligne par `**{display_name}:**` (le code entre blocs délimités n'est pas
   touché).
-- N'affiche ni le sous-titre ni le lead copié : l'article conserve déjà son
-  paragraphe d'ouverture, et ces champs sont réservés à un futur sommaire.
-- Écrit le Markdown final de façon atomique dans `issue-NNN.md`.
+- Écrit le Markdown final de façon atomique dans `issue-xxx.md`.
 
 ## Contrat des agents
 
@@ -90,28 +84,27 @@ Toutes les étapes du pipeline implémentent la même interface minimale :
 await agent.run(request) -> AgentResult[output]
 ```
 
-- `NotAgent` encapsule une fonction pure synchrone pour les étapes
+- `NotAgent` encapsule une fonction synchrone pour les étapes
   déterministes (mapper, reducer).
-- `PydanticAgent` adapte un agent PydanticAI : journalisation du prompt en
+- `PydanticAgent` adapte un agent PydanticAI : log du prompt en
   INFO et de la sortie en DEBUG, suppression d'une éventuelle clôture
   Markdown, gestion d'une erreur si la sortie est vide.
 - `ResearchAgent` orchestre la récupération déterministe et un appel modèle
   par URL.
 - Le Metadata Agent utilise `NativeOutput` + validateurs de sortie (pas de
-  function tools) avec `retries=2`.
+  function tools) avec `retries=2` (fonctions PydanticAI).
 
 ## Contraintes de conception
 
-- **Le pipeline est linéaire et séquentiel.** Les writers ne tournent jamais
+- **La pipeline est linéaire et séquentielle.** Les writers ne tournent jamais
   en parallèle ; chaque appel modèle doit se terminer avant le suivant.
-- **`spec.md` est le brief d'origine, pas toujours la vérité actuelle.** Dans
   l'implémentation, le mapper et le reducer sont des `NotAgent` déterministes.
 - **Le Markdown généré n'est jamais stocké dans SQLite.** Seules les
   métadonnées de magazines, numéros, articles, sources, plans et prompts
   vivent en base.
 - **L'édition HTML est une étape déterministe de post-génération.** Ce n'est
   pas un agent et elle n'appelle jamais de LLM.
-- **Les photos Unsplash sont liées à chaud, jamais ré-hébergées.**
+- **Les photos Unsplash sont hot-linkées, jamais ré-hébergées.**
 - **Le prompt éditorial du magazine appartient à l'utilisateur.** Le CLI crée
   un `magazine.md` vide mais ne le modifie jamais.
 

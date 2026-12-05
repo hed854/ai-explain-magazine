@@ -19,20 +19,28 @@ data/
 └── library/<magazine-slug>/
     ├── magazine.md                # editorial prompt, read fresh at each generation
     └── <NNN>/
-        ├── issue-NNN.md           # final Markdown (not in the database)
-        ├── issue-NNN.html         # HTML5 edition (after generate html)
-        ├── research-NN.md         # per-article URL summaries (if URLs supplied)
+        ├── issue-xxx.md           # final Markdown (not in the database)
+        ├── issue-xxx.html         # HTML5 edition (after generate html)
+        ├── research-xx.md         # per-article URL summaries (if URLs supplied)
         ├── assets/
         │   ├── credits.json       # Unsplash/local image credits
         │   ├── portraits/         # copied author portraits
         │   └── cover.*, article-NN.*  # optional local overrides
         └── generation.log         # recreated at the start of each generation
 ```
+**Database**
 
-- **SQLite database**: `data/aem.db` by default. Schema migrations are applied
-  automatically at start-up and tracked in the `schema_migrations` table.
-  Migrations are **append-only**: add a new `Migration` entry to `MIGRATIONS`
-  in `aem/db.py`; never edit an applied migration.
+**SQLite database**: `data/aem.db` by default. Schema migrations are applied
+automatically at start-up and tracked in the `schema_migrations` table.
+Migrations are **append-only**: add a new `Migration` entry to `MIGRATIONS`
+in `aem/db.py`; never edit an applied migration.
+
+- Generated Markdown, HTML5 and image credits are not stored in SQLite. 
+- Article prompts, topics, sources, chosen authors and formats, article 
+  metadata (title, subtitle, leads, author bio) are stored in SQLite. 
+
+**Filesystem**
+
 - **Magazines**: `data/library/<magazine-slug>/`. The editorial prompt lives in
   `magazine.md` at the magazine root and is read from disk on every generation.
 - **Issues**: `data/library/<magazine-slug>/<NNN>/`, where `NNN` is the
@@ -40,10 +48,7 @@ data/
 - **Author prompts**: `data/authors/<name>.md`. The filename stem is the author
   name; the file content is the voice prompt.
 - **Format prompts**: `data/formats/<name>.md`. Same rules as authors.
-- Generated Markdown is **not** stored in SQLite. Article prompts, topics,
-  sources, chosen authors and formats are stored in SQLite. The HTML edition
-  and image credits are filesystem artifacts as well.
-- **HTML edition**: `issue-NNN.html` and `assets/` live in the issue directory.
+- **HTML edition**: `issue-xxx.html` and `assets/` live in the issue directory.
   `assets/credits.json` records the selected Unsplash photos and their
   attribution; `assets/portraits/` contains copied author portraits. Optional
   local overrides are `assets/cover.*` and `assets/article-NN.*`.
@@ -54,12 +59,6 @@ data/
   and portrait snapshot are stored in the `article_metadata` table.
 - **Author portraits**: `data/authors/<name>-01.png` for male and
   `<name>-02.png` for female. The catalog loader ignores images.
-
-The tables are `magazines`, `issues`, `articles`, `schema_migrations`,
-`author_profiles` and `article_metadata`. Deletion always goes through
-`storage.remove_tree`, which refuses paths outside the library root; keep that
-guard. Final writes use `write_text_atomic` (temp file + `os.replace`); binary
-and copy helpers are `write_bytes_atomic` and `copy_file_atomic`.
 
 ## Configuration reference
 
@@ -92,16 +91,15 @@ working directory or a parent.
 | `AEM_FORMATS_DIR` | `<data>/formats` | Format prompts. |
 | `AEM_DB_PATH` | `<data>/aem.db` | SQLite file. |
 
-PydanticAI model settings forward `timeout` and `max_retries`. Without this,
-the OpenAI SDK's 600 s default would silently cut off local generation.
 
 ## Research settings
 
 When an article has URL sources, the research step fetches each URL with
 PydanticAI's local web-fetch helper and asks the research model for one
-summary per URL. It writes `research-NN.md` next to `generation.log` and
-passes the successful summaries to the writer. Articles with only keywords
-skip research.
+summary per URL. It writes `research-xx.md` in the issue directory and
+passes the successful summaries to the writer. 
+
+Articles with only keywords skip research.
 
 | Setting | Default | Meaning |
 | --- | --- | --- |
@@ -113,25 +111,21 @@ skip research.
 
 Research is deterministic around the model: Python chooses the URLs, order,
 truncation, headings and filename; Granite only summarizes one source at a
-time. A failed fetch or summary is recorded in `research-NN.md` and does not
+time. A failed fetch or summary is recorded in `research-xx.md` and does not
 fail the issue. The built-in fetch uses PydanticAI's `web-fetch` extra
 (installed by `requirements.txt`) and `markdownify`, so JavaScript-only pages
 may still produce little text.
 
 ## Generation timeouts
 
+⚠️ Important for local execution
+
 Each writer/interviewer request has a per-attempt deadline:
 
 | Setting | Default | Meaning |
 | --- | --- | --- |
-| `AEM_GENERATION_TIMEOUT` | `1800` | Seconds allowed for one model request. Raise it on slow hardware (an 8 GB VRAM machine may need 3600 or more). |
-| `AEM_GENERATION_RETRIES` | `0` | Retries per request. Keep `0`: retrying a timeout restarts the whole article from scratch. |
-
-Both are passed to PydanticAI as model settings. Without them the OpenAI SDK
-uses a 600-second timeout and retries twice, so a long local generation is
-silently cut off after 30 minutes and the pipeline reports
-`ModelTimeoutError` (visible in `generation.log` even though LM Studio keeps
-generating). If your articles take longer, increase `AEM_GENERATION_TIMEOUT`.
+| `AEM_GENERATION_TIMEOUT` | `1800` | Seconds allowed for one model request. Raise it on slow hardware |
+| `AEM_GENERATION_RETRIES` | `0` | Retries per request. Keep `0`. If not, at teach timeout, LMStudio restarts the article from scratch|
 
 ## Logging
 
@@ -144,14 +138,11 @@ generating). If your articles take longer, increase `AEM_GENERATION_TIMEOUT`.
 | `INFO` | Mapper assignments (topic, author, format), active agent, writer/interviewer prompts, research URL/prompt sizes, step durations, high-level pipeline steps. Default. |
 | `DEBUG` | Everything else: full research prompts, model output, SQL operations. |
 
-`configure_logging` attaches a `RichHandler` and, for real generation, a file
-handler to the `aem` logger. Each issue writes `generation.log` in its working
-directory; the log is truncated and recreated at the start of each run. The
-log level applies to that file and to the Rich console output.
+Note: the issue log is truncated and recreated at the start of each run
 
 ## HTML5 edition
 
-`python -m aem generate html` publishes an HTML5 reader next to the Markdown
+`python -m aem generate html` publishes an HTML5 version next to the Markdown
 issue:
 
 ```text
@@ -166,7 +157,7 @@ data/library/<magazine-slug>/<NNN>/
 ```
 
 The publisher is deterministic and never calls an LLM. It reads
-`issue-NNN.md`, loads the article rows and `article_metadata`, splits the
+`issue-xxx.md`, loads the article rows and `article_metadata`, splits the
 Markdown at the known article titles, strips the reducer's
 portrait/byline/blurb block, and renders the HTML edition. Publication
 failures raise `HtmlPublishError` and do not change the issue status.
@@ -209,8 +200,7 @@ AEM_UNSPLASH_ACCESS_KEY=your-access-key
 # AEM_UNSPLASH_CACHE_DIR=data/cache/unsplash
 ```
 
-Only the **Access Key** is needed. The Secret Key is for OAuth flows and should
-not be placed in this project. Unsplash's API guidelines require the app to:
+Only the **Access Key** is needed. Unsplash's API guidelines require the app to:
 
 - hotlink the image URLs returned by the API (the edition never copies Unsplash
   photos into `assets/`);
@@ -254,15 +244,6 @@ The tests use fake agents and do not need LM Studio or network access:
 ```bash
 python -m unittest discover -s tests -v
 ```
-
-They cover migrations, storage, prompt consolidation, issue/article
-transactions, cascade deletion, random mapper draws, format exhaustion,
-interviewer routing, per-article step ordering, deterministic research
-fetching/summarizing, research-to-writer handoff, metadata pass-through,
-dry-run behavior, linear ordering, reducer concatenation, log-level filtering,
-status transitions, failure handling, HTML article parsing and escaping,
-image fallbacks, local overrides, and the Unsplash search/cache/attribution
-client.
 
 ## Docker
 

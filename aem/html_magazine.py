@@ -1,7 +1,7 @@
 """Deterministic HTML5 magazine publisher.
 
-The publisher reads an assembled ``issue-NNN.md``, combines it with the
-article metadata stored in SQLite, and writes ``issue-NNN.html`` next to it.
+The publisher reads an assembled ``issue-xxx.md``, combines it with the
+article metadata stored in SQLite, and writes ``issue-xxx.html`` next to it.
 Unsplash photos are hotlinked (never downloaded or re-hosted) and credited
 according to the Unsplash API guidelines.
 """
@@ -1272,7 +1272,7 @@ def publish_issue_html(
     refresh_images: bool = False,
     cover_query: str | None = None,
 ) -> PublishResult:
-    """Publish ``issue-NNN.html`` next to the assembled Markdown issue."""
+    """Publish ``issue-xxx.html`` next to the assembled Markdown issue."""
     if not issue.markdown_path.is_file():
         raise HtmlPublishError(
             f"No Markdown issue found at {issue.markdown_path}. "
