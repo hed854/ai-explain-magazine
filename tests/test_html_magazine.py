@@ -557,6 +557,8 @@ class PublishTests(unittest.TestCase):
             use_images=False,
         )
         self.assertTrue(result.html_path.is_file())
+        self.assertEqual(result.html_path.name, "index.html")
+        self.assertEqual(result.html_path, self.issue_dir / "index.html")
         self.assertTrue((self.issue_dir / "assets" / "credits.json").is_file())
         self.assertTrue(
             (

@@ -18,8 +18,8 @@ mapper (deterministic)
   -> article 2 step chain
   -> ...
   -> reducer (deterministic)
-  -> data/library/<magazine-slug>/<NNN>/issue-NNN.md
-  -> `generate html` -> issue-NNN.html + assets/
+  -> data/library/<magazine-slug>/<NNN>/issue-xxx.md
+  -> `generate html` -> issue-xxx.html + assets/
 ```
 
 Everything is stored on the local filesystem / SQLite. The app itself needs no
@@ -95,7 +95,7 @@ python -m unittest discover -s tests -v
 | `python -m aem generate issue` | Run the full pipeline. |
 | `python -m aem generate issue --dry-run` | Run only the mapper and print consolidated prompts; writes nothing. |
 | `python -m aem generate issue --skip-check` | Skip the LM Studio reachability preflight. |
-| `python -m aem generate html` | Build `issue-NNN.html` from an existing issue; no LLM calls. |
+| `python -m aem generate html` | Build `issue-xxx.html` from an existing issue; no LLM calls. |
 | `python -m aem generate html --no-images` | Skip Unsplash; use local overrides or placeholders. |
 | `python -m aem generate html --refresh-images` | Search Unsplash again instead of reusing credits. |
 | `python -m aem generate html --cover-query "..."` | Override the automatic cover search. |
@@ -124,7 +124,7 @@ python -m unittest discover -s tests -v
 | `aem/logging_setup.py` | Rich console + per-issue file logging. |
 | `aem/self_check.py` | Configuration, storage, LM Studio, catalogs, database, HTML templates and Unsplash checks. |
 | `aem/unsplash.py` | Unsplash search, 24 h response cache, photo picker, download trigger, attribution URLs. |
-| `aem/html_magazine.py` | Parses assembled Markdown, prepares assets/credits, renders and publishes `issue-NNN.html`. |
+| `aem/html_magazine.py` | Parses assembled Markdown, prepares assets/credits, renders and publishes `issue-xxx.html`. |
 | `aem/templates/issue.css`, `aem/templates/issue.js` | Inline magazine styling and flipbook/pagination runtime. |
 | `tests/` | `unittest` suites using fake agents; no network. |
 | `capture_server.py`, `debug/` | Local debugging tools for capturing/replaying LM Studio requests. Not runtime code. |
@@ -137,10 +137,8 @@ python -m unittest discover -s tests -v
 - Topic = first user keyword (or URL host when only URLs were supplied).
 - Keywords = all user keywords (or URL hosts).
 - Authors are sampled **with replacement** (the same voice can appear twice).
-- Formats are sampled **without replacement** from the enabled catalog only.
-  Formats disabled in the `disabled_formats` table are filtered out before the
-  mapper runs.
-- If article count > enabled format count, generation fails with a clear error.
+- Formats are sampled **without replacement**.
+- If article count > format count, generation fails with a clear `MapperError`.
 - Produces `MagazinePlan(title=..., articles=[PlannedArticle, ...])`.
 - The issue title is `"{magazine name} - Issue #{n}"` in English and
   `"{magazine name} - Numéro {n}"` in French.
@@ -158,14 +156,12 @@ Default chain (composed in `aem/cli.py`):
 
 - `ResearchStep` — for articles with URL sources, fetches each URL
   deterministically, asks Granite for one summary per URL, writes
-  `research-NN.md` in the issue directory and appends the successful
+  `research-xx.md` in the issue directory and appends the successful
   summaries to the writer prompt. Articles without URLs skip research.
-- `WriteStep` - routes `interview` format to `PydanticInterviewer` (IBM
-  Granite) and every other format to `PydanticWriter` (Gemma 12B QAT).
+- `WriteStep` — routes `interview` format to `PydanticInterviewer` (IBM
+  Granite) and every other format to `PydanticWriter` (Gemma 4 QAT).
   Routing is via `ArticleRoute`; exactly one fallback route
-  (`formats=None`) is required. Interviewer output is validated for the
-  title, intro, and speaker structure; an invalid interview is retried once
-  with the same prompt, then the article fails rather than publishing it.
+  (`formats=None`) is required.
 - `MetadataStep` — runs `MetadataAgent` after the draft.
 
 `ResearchStep` must stay before `WriteStep`. It is deterministic around the
@@ -186,7 +182,7 @@ At the end of each chain the draft must be non-empty, and metadata is saved to
 - The portrait link is relative to the issue Markdown file.
 - Does **not** render the subtitle or the copied lead (the article already
   contains its opening paragraph; those fields are for a future TOC).
-- Writes the final Markdown atomically to `issue-NNN.md`.
+- Writes the final Markdown atomically to `issue-xxx.md`.
 
 ### Status transitions
 
@@ -196,16 +192,14 @@ exception. Regenerating an already-generated issue asks for confirmation.
 ### HTML publisher (`generate html`, deterministic)
 
 `aem.html_magazine.publish_issue_html` is not part of `MagazinePipeline` and is
-not an agent. It reads `issue-NNN.md`, loads the article rows and
+not an agent. It reads `issue-xxx.md`, loads the article rows and
 `article_metadata`, splits the Markdown at the known article titles, strips the
 reducer's portrait/byline/blurb block, and renders the HTML edition. Inline
 `$...$` and block `$$...$$` LaTeX are converted to MathML with
 `latex2mathml`; fenced code blocks are highlighted with Pygments. It writes
-`issue-NNN.html`, copies author portraits into `assets/portraits/`, and writes
-`assets/credits.json`. Article image queries use two randomly selected
-keywords plus the article topic; localized titles are not used. The cover
-query uses two random keywords per article. Unsplash images are hotlinked
-with attribution and are never copied. Publication failures raise `HtmlPublishError` and do not change
+`issue-xxx.html`, copies author portraits into `assets/portraits/`, and writes
+`assets/credits.json`. Unsplash images are hotlinked with attribution and are
+never copied. Publication failures raise `HtmlPublishError` and do not change
 the issue status. The interface also exposes a Save as PDF action: the print
 edition clones each paginated page into one A4 sheet, scaled to fit without
 re-paginating.
@@ -224,9 +218,9 @@ data/
 └── library/<magazine-slug>/
     ├── magazine.md                # editorial prompt, read fresh at each generation
     └── <NNN>/
-        ├── issue-NNN.md           # final Markdown (not in DB)
-        ├── issue-NNN.html         # HTML5 edition (after generate html)
-        ├── research-NN.md         # per-article URL summaries (if URLs supplied)
+        ├── issue-xxx.md           # final Markdown (not in DB)
+        ├── issue-xxx.html         # HTML5 edition (after generate html)
+        ├── research-xx.md         # per-article URL summaries (if URLs supplied)
         ├── assets/
         │   ├── credits.json       # Unsplash/local image credits
         │   ├── portraits/         # copied author portraits
@@ -234,8 +228,8 @@ data/
         └── generation.log         # recreated at the start of each generation
 ```
 
-- The HTML publisher parses `issue-NNN.md` and reads `article_metadata`; it
-  never regenerates content. It writes `issue-NNN.html` and `assets/credits.json`
+- The HTML publisher parses `issue-xxx.md` and reads `article_metadata`; it
+  never regenerates content. It writes `issue-xxx.html` and `assets/credits.json`
   atomically. Unsplash photos are hotlinked, not stored.
 - HTML publication is a separate command. `generate issue` must not publish it
   implicitly.
@@ -248,10 +242,9 @@ data/
   and are merged on top of it; missing translations fall back to the base
   prompt. English (`en`) uses the base catalog directly.
 - SQLite migrations are **append-only**: add a new `Migration` entry to
-  `MIGRATIONS` in `aem/db.py`; never edit an applied migration. Migration v5
-  adds `magazines.language` (`en` by default).
+  `MIGRATIONS` in `aem/db.py`; never edit an applied migration.
 - Tables: `magazines`, `issues`, `articles`, `schema_migrations`,
-  `author_profiles`, `article_metadata`, `disabled_formats`.
+  `author_profiles`, `article_metadata`.
 - Deletion always goes through `storage.remove_tree`, which refuses paths
   outside the library root. Keep that guard.
 - Final writes use `write_text_atomic` (temp file + `os.replace`); binary and
@@ -423,7 +416,7 @@ useful; keep verbose payloads at DEBUG.
   `deep-dive` → Zoom, `interview` → Entretien). Never change the stored
   `format_name`: it is the catalog key and drives interview routing.
 - `--dry-run` must not write files or mutate the database.
-- The final issue file is `issue-NNN.md` (3-digit zero padding).
+- The final issue file is `issue-xxx.md` (3-digit zero padding).
 - `spec.md` still mentions LLM mapper/reducer and a `{input.*}` prompt syntax;
   the implementation and `README.md` are authoritative.
 
