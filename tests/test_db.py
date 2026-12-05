@@ -46,10 +46,10 @@ class DatabaseTests(unittest.TestCase):
         )
 
     def test_migration_is_applied_once(self) -> None:
-        self.assertEqual(self.db.schema_version, 3)
+        self.assertEqual(self.db.schema_version, 4)
         self.db.close()
         self.db = Database(self.root / "aem.db")
-        self.assertEqual(self.db.schema_version, 3)
+        self.assertEqual(self.db.schema_version, 4)
 
     def test_magazine_roundtrip_and_case_insensitive_lookup(self) -> None:
         magazine = self._magazine()
@@ -191,6 +191,23 @@ class DatabaseTests(unittest.TestCase):
         updated = replace(metadata, subtitle="A different deck")
         self.db.save_article_metadata(article_id, updated)
         self.assertEqual(self.db.get_article_metadata(article_id), updated)
+
+    def test_disabled_formats_roundtrip_and_are_case_insensitive(self) -> None:
+        self.assertFalse(self.db.is_format_disabled("terminology"))
+        self.db.disable_format("terminology")
+        self.assertTrue(self.db.is_format_disabled("TERMINOLOGY"))
+        self.assertEqual(self.db.disabled_format_names(), {"terminology"})
+        self.assertIn("terminology", self.db.list_disabled_formats())
+
+        self.db.disable_format("terminology")
+        self.assertEqual(len(self.db.list_disabled_formats()), 1)
+
+        self.db.enable_format("TERMINOLOGY")
+        self.assertFalse(self.db.is_format_disabled("terminology"))
+        self.assertEqual(self.db.disabled_format_names(), set())
+        self.assertEqual(self.db.list_disabled_formats(), {})
+
+        self.db.enable_format("terminology")
 
     def test_article_metadata_cascades_but_profiles_survive(self) -> None:
         magazine = self._magazine()

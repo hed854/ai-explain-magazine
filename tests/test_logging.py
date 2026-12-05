@@ -45,7 +45,14 @@ def _write_request(prompt: str) -> WriteRequest:
 
 class _FakeAgent:
     async def run(self, prompt: str) -> SimpleNamespace:
-        return SimpleNamespace(output="## Article\n\nBody.")
+        return SimpleNamespace(
+            output=(
+                "## Interview of a Topic Expert\n\n"
+                "Dr. Maya Chen is a researcher.\n\n"
+                "**Journalist:** Q?\n\n"
+                "**Dr. Maya Chen:** A."
+            )
+        )
 
 
 class LoggingTests(unittest.TestCase):

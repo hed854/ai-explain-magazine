@@ -83,7 +83,9 @@ python -m unittest discover -s tests -v
 | `python -m aem list magazines` | Name, prompt file and editorial prompt. |
 | `python -m aem list issues` | Issue number, status, directory, sources, authors, formats. |
 | `python -m aem list authors` | Author prompt catalog. |
-| `python -m aem list formats` | Format prompt catalog. |
+| `python -m aem list formats` | Format prompt catalog with enabled/disabled status. |
+| `python -m aem disable format` | Temporarily exclude a format from mapper draws for all magazines. |
+| `python -m aem enable format` | Re-enable a disabled format. |
 | `python -m aem delete issue` | Confirm, then delete DB rows + directory. |
 | `python -m aem delete magazine` | Big warning; delete magazine, its issues and whole directory. |
 | `python -m aem generate issue` | Run the full pipeline. |
@@ -130,8 +132,10 @@ python -m unittest discover -s tests -v
 - Topic = first user keyword (or URL host when only URLs were supplied).
 - Keywords = all user keywords (or URL hosts).
 - Authors are sampled **with replacement** (the same voice can appear twice).
-- Formats are sampled **without replacement**.
-- If article count > format count, generation fails with a clear `MapperError`.
+- Formats are sampled **without replacement** from the enabled catalog only.
+  Formats disabled in the `disabled_formats` table are filtered out before the
+  mapper runs.
+- If article count > enabled format count, generation fails with a clear error.
 - Produces `MagazinePlan(title=..., articles=[PlannedArticle, ...])`.
 - The issue title is `"{magazine name} - Issue #{n}"`.
 
@@ -150,10 +154,12 @@ Default chain (composed in `aem/cli.py`):
   deterministically, asks Granite for one summary per URL, writes
   `research-NN.md` in the issue directory and appends the successful
   summaries to the writer prompt. Articles without URLs skip research.
-- `WriteStep` — routes `interview` format to `PydanticInterviewer` (IBM
+- `WriteStep` - routes `interview` format to `PydanticInterviewer` (IBM
   Granite) and every other format to `PydanticWriter` (Gemma 12B QAT).
   Routing is via `ArticleRoute`; exactly one fallback route
-  (`formats=None`) is required.
+  (`formats=None`) is required. Interviewer output is validated for the
+  title, intro, and speaker structure; an invalid interview is retried once
+  with the same prompt, then the article fails rather than publishing it.
 - `MetadataStep` — runs `MetadataAgent` after the draft.
 
 `ResearchStep` must stay before `WriteStep`. It is deterministic around the
@@ -230,7 +236,7 @@ data/
 - SQLite migrations are **append-only**: add a new `Migration` entry to
   `MIGRATIONS` in `aem/db.py`; never edit an applied migration.
 - Tables: `magazines`, `issues`, `articles`, `schema_migrations`,
-  `author_profiles`, `article_metadata`.
+  `author_profiles`, `article_metadata`, `disabled_formats`.
 - Deletion always goes through `storage.remove_tree`, which refuses paths
   outside the library root. Keep that guard.
 - Final writes use `write_text_atomic` (temp file + `os.replace`); binary and
@@ -380,7 +386,8 @@ useful; keep verbose payloads at DEBUG.
 - Do not edit old migrations; append a new one.
 - Empty prompt files are ignored; renaming a file changes the catalog name.
 - The mapper draws formats without replacement, so an issue cannot exceed the
-  number of non-empty format files.
+  number of enabled format files. `disabled_formats` is global across
+  magazines; disabling a format never edits its prompt file.
 - `--dry-run` must not write files or mutate the database.
 - The final issue file is `issue-NNN.md` (3-digit zero padding).
 - `spec.md` still mentions LLM mapper/reducer and a `{input.*}` prompt syntax;

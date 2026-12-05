@@ -27,6 +27,7 @@ from pydantic_ai.settings import ModelSettings
 
 from .config import Settings
 from .db import Database, utc_now
+from .interview import InterviewValidationError, validate_interview
 from .metadata import (
     AuthorContext,
     SubtitleContext,
@@ -415,8 +416,16 @@ class PydanticWriter(PydanticAgent[WriteRequest, str]):
         )
 
 
+INTERVIEW_OUTPUT_ATTEMPTS = 2
+
+
 class PydanticInterviewer(PydanticAgent[WriteRequest, str]):
-    """Interviewer agent: writes articles using the interview format."""
+    """Interviewer agent: writes articles using the interview format.
+
+    The output is structurally validated before it enters the issue. An
+    invalid interview is retried once with the same prompt; if both attempts
+    are invalid, the article fails instead of publishing malformed content.
+    """
 
     def __init__(self, settings: Settings):
         super().__init__(
@@ -426,7 +435,35 @@ class PydanticInterviewer(PydanticAgent[WriteRequest, str]):
             instructions=INTERVIEWER_INSTRUCTIONS,
             to_prompt=_write_prompt,
             postprocess=_clean_markdown,
-            empty_error="The interviewer agent returned an empty article.",
+        )
+
+    async def run(self, request: WriteRequest) -> AgentResult[str]:
+        errors: list[str] = []
+        for attempt in range(1, INTERVIEW_OUTPUT_ATTEMPTS + 1):
+            result = await super().run(request)
+            try:
+                validate_interview(result.output)
+            except InterviewValidationError as exc:
+                errors.append(str(exc))
+                logger.warning(
+                    "Interviewer output rejected on attempt %d/%d: %s",
+                    attempt,
+                    INTERVIEW_OUTPUT_ATTEMPTS,
+                    exc,
+                )
+                continue
+            if attempt > 1:
+                logger.info(
+                    "Interviewer output accepted on attempt %d/%d",
+                    attempt,
+                    INTERVIEW_OUTPUT_ATTEMPTS,
+                )
+            return result
+
+        raise InterviewValidationError(
+            "Interview output failed validation after "
+            f"{INTERVIEW_OUTPUT_ATTEMPTS} attempts: "
+            + " | ".join(errors)
         )
 
 
