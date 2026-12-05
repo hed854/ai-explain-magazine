@@ -7,7 +7,7 @@ The research feature is deliberately split in two:
   fetched text of one URL.
 
 The model never chooses sources, their order, headings or filenames. That
-keeps ``research-NN.md`` deterministic for the same fetched text and model
+keeps ``research-xx.md`` deterministic for the same fetched text and model
 outputs.
 """
 
