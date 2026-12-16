@@ -92,6 +92,49 @@ working directory or a parent.
 | `AEM_DB_PATH` | `<data>/aem.db` | SQLite file. |
 
 
+## Supplying sources (YAML)
+
+`python -m aem new issue` asks for the number of articles, then opens a
+temporary YAML sources sheet in your editor. The count only pre-fills the
+sheet: add or remove article blocks in the editor to change the final number of
+articles.
+
+Each article has two optional lists:
+
+- **keywords** — used as the topic, the keyword list and the source references,
+  and
+- **URLs** — fetched and summarized by the research step before writing.
+
+At least one of the two must be filled. A URL-only issue derives its topic and
+keywords from the URL hosts. The mapper then assigns an author voice and a
+format to every article.
+
+```yaml
+articles:
+  - keywords:
+      - local-first
+      - ai
+    urls:
+      - https://example.com/article
+      - https://example.org/report
+  - keywords: [privacy]
+    urls: []
+```
+
+Use one URL per line so commas in query strings do not split the address.
+Inline lists (`[privacy, ai]`) work for short entries. Unknown fields and wrong
+types are rejected with the article and field name. After you save and close
+the editor, the CLI shows a table of the parsed sources and asks
+**Yes / No / Edit**. Yes creates the issue, No creates nothing, and Edit
+reopens the same sheet.
+
+The editor is chosen from `VISUAL`, then `EDITOR`, falling back to Notepad on
+Windows and `vi` elsewhere. A GUI editor must block until its window is closed
+(for example, set `EDITOR="code --wait"` for VS Code). Use
+`--sources-file sources.yaml` to skip the editor and review table, or
+`--sources-file -` to read the YAML sheet from standard input. A template is
+also visible in the interactive editor; save the sheet as UTF-8.
+
 ## Research settings
 
 When an article has URL sources, the research step fetches each URL with

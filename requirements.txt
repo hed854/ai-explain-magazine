@@ -5,3 +5,4 @@ markdown-it-py>=3.0,<5
 mdit-py-plugins>=0.4,<1
 latex2mathml>=3.77,<4
 Pygments>=2.13,<3
+PyYAML>=6.0,<7

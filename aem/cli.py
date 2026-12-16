@@ -5,9 +5,11 @@ from __future__ import annotations
 import argparse
 import asyncio
 import logging
-import re
 import shutil
+import sys
+import tempfile
 import webbrowser
+from pathlib import Path
 from typing import Sequence
 
 from rich.console import Console
@@ -58,6 +60,12 @@ from .self_check import (
     check_lm_studio,
     run_self_check,
 )
+from .sources import (
+    SourceSheetError,
+    build_source_template,
+    edit_file_in_editor,
+    parse_sources_sheet,
+)
 from .storage import remove_tree, slugify, unique_slug
 
 
@@ -72,17 +80,6 @@ def _open_app() -> tuple[Settings, Database]:
     settings = Settings.from_env()
     settings.ensure_layout()
     return settings, Database(settings.db_path)
-
-
-def _split_list(raw: str) -> list[str]:
-    seen: set[str] = set()
-    items: list[str] = []
-    for part in re.split(r"[,;\n]+", raw):
-        item = part.strip()
-        if item and item not in seen:
-            seen.add(item)
-            items.append(item)
-    return items
 
 
 def _require_magazines(db: Database) -> list[Magazine]:
@@ -414,51 +411,142 @@ def cmd_new_magazine(args: argparse.Namespace, console: Console) -> int:
         db.close()
 
 
+def _read_sources_file(raw: str) -> str:
+    if raw == "-":
+        return sys.stdin.read()
+    path = Path(raw)
+    try:
+        return path.read_text(encoding="utf-8-sig")
+    except UnicodeDecodeError as exc:
+        raise CliError(f"Sources file {path} must be encoded as UTF-8.") from exc
+    except OSError as exc:
+        raise CliError(f"Cannot read sources file {path}: {exc}") from exc
+
+
+def _read_edited_sheet(path: Path) -> list[ArticleSource]:
+    try:
+        text = path.read_text(encoding="utf-8-sig")
+    except UnicodeDecodeError as exc:
+        raise SourceSheetError(
+            "The sources sheet must be saved as UTF-8."
+        ) from exc
+    except OSError as exc:
+        raise SourceSheetError(
+            f"Cannot read the sources sheet: {exc}"
+        ) from exc
+    return parse_sources_sheet(text)
+
+
+def _print_sources_table(
+    sources: list[ArticleSource], console: Console
+) -> None:
+    table = Table(title="Issue sources")
+    table.add_column("#", justify="right", style="bold cyan", no_wrap=True)
+    table.add_column("Keywords", overflow="fold")
+    table.add_column("URLs", overflow="fold")
+    for index, source in enumerate(sources, start=1):
+        keywords = (
+            Text(", ".join(source.keywords))
+            if source.keywords
+            else Text("none", style="dim")
+        )
+        urls = (
+            Text("\n".join(source.urls))
+            if source.urls
+            else Text("none", style="dim")
+        )
+        table.add_row(str(index), keywords, urls)
+    console.print(table)
+
+
+def _collect_sources_with_editor(
+    console: Console, article_count: int
+) -> list[ArticleSource] | None:
+    with tempfile.TemporaryDirectory(prefix="aem-sources-") as temp_dir:
+        path = Path(temp_dir) / "sources.yaml"
+        try:
+            path.write_text(
+                build_source_template(article_count),
+                encoding="utf-8",
+                newline="\n",
+            )
+        except OSError as exc:
+            raise CliError(
+                f"Cannot prepare the sources sheet: {exc}"
+            ) from exc
+
+        while True:
+            console.print(
+                "[dim]Opening the sources sheet in your editor. "
+                "Save and close it to continue.[/]"
+            )
+            try:
+                edit_file_in_editor(path)
+                sources = _read_edited_sheet(path)
+            except SourceSheetError as exc:
+                console.print(
+                    Panel(
+                        Text(str(exc)),
+                        title="Sources sheet error",
+                        border_style="red",
+                    )
+                )
+                action = Prompt.ask(
+                    "Edit the sources sheet?",
+                    choices=["edit", "abort"],
+                    default="edit",
+                    console=console,
+                )
+                if action == "abort":
+                    return None
+                continue
+
+            _print_sources_table(sources, console)
+            action = Prompt.ask(
+                "Create this issue?",
+                choices=["yes", "no", "edit"],
+                default="yes",
+                console=console,
+            )
+            if action == "edit":
+                continue
+            if action == "no":
+                return None
+            return sources
+
+
+def _create_issue(
+    db: Database, magazine: Magazine, sources: list[ArticleSource]
+) -> Issue:
+    number = db.next_issue_number(magazine.id)
+    directory = magazine.directory / f"{number:03d}"
+    directory.mkdir(parents=True, exist_ok=True)
+    return db.create_issue(magazine.id, number, directory, sources)
+
+
 def cmd_new_issue(args: argparse.Namespace, console: Console) -> int:
     settings, db = _open_app()
     try:
         magazine = _choose_magazine(db, console)
-        count = IntPrompt.ask(
-            "Number of articles", default=2, console=console
-        )
-        if count < 1:
-            raise CliError("An issue needs at least one article.")
-
-        sources: list[ArticleSource] = []
-        for index in range(1, count + 1):
-            console.rule(f"Article {index}/{count}: sources")
-            console.print(
-                "[dim]Fill keywords, URLs, or both. "
-                "Authors and formats are chosen by the mapper agent.[/]"
+        sources_file = getattr(args, "sources_file", None)
+        if sources_file is not None:
+            text = _read_sources_file(sources_file)
+            try:
+                sources = parse_sources_sheet(text)
+            except SourceSheetError as exc:
+                raise CliError(f"Invalid sources file: {exc}") from exc
+        else:
+            count = IntPrompt.ask(
+                "Number of articles", default=2, console=console
             )
-            while True:
-                keywords = _split_list(
-                    Prompt.ask(
-                        "Keywords (comma-separated, optional)",
-                        default="",
-                        console=console,
-                    )
-                )
-                urls = _split_list(
-                    Prompt.ask(
-                        "URLs (comma-separated, optional)",
-                        default="",
-                        console=console,
-                    )
-                )
-                if keywords or urls:
-                    break
-                console.print(
-                    "[yellow]At least one keyword or URL is required.[/]"
-                )
-            sources.append(
-                ArticleSource(keywords=tuple(keywords), urls=tuple(urls))
-            )
+            if count < 1:
+                raise CliError("An issue needs at least one article.")
+            sources = _collect_sources_with_editor(console, count)
+            if sources is None:
+                console.print("[dim]No issue created.[/]")
+                return 0
 
-        number = db.next_issue_number(magazine.id)
-        directory = magazine.directory / f"{number:03d}"
-        directory.mkdir(parents=True, exist_ok=True)
-        issue = db.create_issue(magazine.id, number, directory, sources)
+        issue = _create_issue(db, magazine, sources)
 
         console.print(
             Panel(
@@ -1106,6 +1194,15 @@ def build_parser() -> argparse.ArgumentParser:
     new_magazine.set_defaults(handler=cmd_new_magazine)
     new_issue = new_commands.add_parser(
         "issue", help="Create an issue with sources for each article."
+    )
+    new_issue.add_argument(
+        "--sources-file",
+        metavar="PATH",
+        default=None,
+        help=(
+            "Read issue sources from a YAML file and skip the editor and "
+            "review table. Use '-' to read from standard input."
+        ),
     )
     new_issue.set_defaults(handler=cmd_new_issue)
 

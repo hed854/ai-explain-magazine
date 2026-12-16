@@ -121,7 +121,8 @@ The issue is written to `data/library/<magazine-slug>/<issue-number>/`, with
 | Command | Description |
 | --- | --- |
 | `python -m aem new magazine` | Ask for a name, create the magazine directory and a blank `magazine.md`. |
-| `python -m aem new issue` | Choose a magazine then the number of articles. For each article, enter keywords and/or URLs. At least one list must be filled. |
+| `python -m aem new issue` | Choose a magazine, fill a YAML sources sheet in your editor, then confirm or edit it from the review table. |
+| `python -m aem new issue --sources-file sources.yaml` | Create an issue from an existing YAML sources sheet without opening the editor or the review table. Use `-` to read from standard input. |
 | `python -m aem list magazines` | Show each magazine, its prompt file and its editorial prompt. |
 | `python -m aem list issues` | Show issue number, status, working directory, sources, chosen authors and formats. |
 | `python -m aem list authors` | Show the author prompt catalog. |
@@ -150,7 +151,11 @@ directory, prompt file, issue count and editorial prompt.
 
 ## Supplying sources
 
-`new issue` asks for the number of articles, then for each article:
+`new issue` asks for the number of articles, then opens a temporary YAML
+sources sheet in your editor. The count only pre-fills the sheet: add or remove
+article blocks in the editor to change the final number of articles.
+
+Each article has two optional lists:
 
 - **keywords** — used as the topic, the keyword list and the source
   references, and
@@ -159,6 +164,32 @@ directory, prompt file, issue count and editorial prompt.
 At least one of the two must be filled. A URL-only issue derives its topic and
 keywords from the URL hosts. The mapper then assigns an author voice and a
 format to every article.
+
+```yaml
+articles:
+  - keywords:
+      - local-first
+      - ai
+    urls:
+      - https://example.com/article
+      - https://example.org/report
+  - keywords: [privacy]
+    urls: []
+```
+
+Use one URL per line so commas in query strings do not split the address.
+Inline lists (`[privacy, ai]`) work for short entries. Unknown fields and wrong
+types are rejected with the article and field name. After you save and close
+the editor, the CLI shows a table of the parsed sources and asks
+**Yes / No / Edit**. Yes creates the issue, No creates nothing, and Edit
+reopens the same sheet.
+
+The editor is chosen from `VISUAL`, then `EDITOR`, falling back to Notepad on
+Windows and `vi` elsewhere. A GUI editor must block until its window is closed
+(for example, set `EDITOR="code --wait"` for VS Code). Use
+`--sources-file sources.yaml` to skip the editor and review table, or
+`--sources-file -` to read the YAML sheet from standard input. A template is
+also visible in the interactive editor; save the sheet as UTF-8.
 
 ## Generating an issue
 

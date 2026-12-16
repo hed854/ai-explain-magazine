@@ -124,6 +124,7 @@ The full configuration reference lives in
 | `aem/cli.py` | argparse + Rich CLI, command handlers, pipeline wiring. |
 | `aem/config.py` | `Settings.from_env()`, path defaults, base URL normalization. |
 | `aem/models.py` | Frozen dataclasses and request/result models. |
+| `aem/sources.py` | YAML sources sheets: template, parsing/validation and editor launcher. |
 | `aem/schemas.py` | Pydantic models for structured outputs. |
 | `aem/agents.py` | Agent protocol, `NotAgent`, PydanticAI adapters, mapper, research, writer, interviewer, metadata, reducer helpers. |
 | `aem/pipeline.py` | `MagazinePipeline`, per-article `ArticleStep` chain, `ArticleRoute`, dry-run, status transitions. |
