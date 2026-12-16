@@ -125,7 +125,7 @@ python -m unittest discover -s tests -v
 | `aem/self_check.py` | Configuration, storage, LM Studio, catalogs, database, HTML templates and Unsplash checks. |
 | `aem/unsplash.py` | Unsplash search, 24 h response cache, photo picker, download trigger, attribution URLs. |
 | `aem/html_magazine.py` | Parses assembled Markdown, prepares assets/credits, renders and publishes `index.html`. |
-| `aem/templates/issue.css`, `aem/templates/issue.js` | Inline magazine styling and flipbook/pagination runtime. |
+| `aem/templates/issue.css`, `aem/templates/issue.js`, `aem/templates/mermaid.min.js` | Inline magazine styling, flipbook/pagination runtime and vendored Mermaid diagrams. |
 | `tests/` | `unittest` suites using fake agents; no network. |
 | `capture_server.py`, `debug/` | Local debugging tools for capturing/replaying LM Studio requests. Not runtime code. |
 
@@ -179,6 +179,9 @@ At the end of each chain the draft must be non-empty, and metadata is saved to
   and the per-article author blurb after the article's first heading.
 - For `interview` articles, replaces the line-leading `**Journalist:**`
   placeholder with `**{display_name}:**`; fenced code is untouched.
+- Normalizes fenced code blocks: backtick fences glued to surrounding text or
+  to a following heading are split onto standalone lines so the block is
+  parsed and rendered correctly.
 - The portrait link is relative to the issue Markdown file.
 - Does **not** render the subtitle or the copied lead (the article already
   contains its opening paragraph; those fields are for a future TOC).
@@ -196,7 +199,11 @@ not an agent. It reads `issue-xxx.md`, loads the article rows and
 `article_metadata`, splits the Markdown at the known article titles, strips the
 reducer's portrait/byline/blurb block, and renders the HTML edition. Inline
 `$...$` and block `$$...$$` LaTeX are converted to MathML with
-`latex2mathml`; fenced code blocks are highlighted with Pygments. It writes
+`latex2mathml`; fenced code blocks are highlighted with Pygments. `mermaid`
+fences render to client-side SVG using the vendored `mermaid.min.js` runtime
+(inlined only when an issue contains Mermaid; strict security mode; fallback to
+the source code block on error). Diagrams render before pagination and are
+never split across pages. It writes
 `index.html`, copies author portraits into `assets/portraits/`, and writes
 `assets/credits.json`. Article image queries use two randomly selected
 keywords plus the article topic; localized titles are not used. The cover

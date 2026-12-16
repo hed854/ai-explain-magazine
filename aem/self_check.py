@@ -140,7 +140,7 @@ def check_html_templates() -> CheckResult:
     """Verify the templates required by the HTML publisher are present."""
     missing = [
         name
-        for name in ("issue.css", "issue.js")
+        for name in ("issue.css", "issue.js", "mermaid.min.js")
         if not (TEMPLATE_DIR / name).is_file()
     ]
     if missing:
@@ -152,7 +152,7 @@ def check_html_templates() -> CheckResult:
     return CheckResult(
         "HTML templates",
         CheckStatus.OK,
-        f"issue.css and issue.js found in {TEMPLATE_DIR}",
+        f"issue.css, issue.js and mermaid.min.js found in {TEMPLATE_DIR}",
     )
 
 

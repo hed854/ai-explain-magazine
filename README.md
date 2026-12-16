@@ -245,6 +245,13 @@ If the key is missing, rejected, rate-limited or the network is down, the
 edition is still published with designed placeholders. Use
 `python -m aem generate html --no-images` to skip Unsplash deliberately.
 
+Mermaid fenced blocks (` ```mermaid `) are rendered in the browser by the
+vendored `mermaid.min.js` runtime (bundled under `aem/templates/`, MIT license).
+The runtime is inlined only in issues that contain Mermaid diagrams, so the
+edition remains offline and self-contained. Diagrams render before pagination
+and are kept as whole, scaled figures; if rendering fails, the source block is
+shown as a code fallback.
+
 ## Tests and Docker
 
 ```bash

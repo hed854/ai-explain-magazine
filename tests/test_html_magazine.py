@@ -163,6 +163,23 @@ class MarkdownRenderingTests(unittest.TestCase):
         self.assertIn("plain &lt; code", html)
         self.assertIn("<pre>", html)
 
+    def test_mermaid_fence_becomes_a_diagram_container(self) -> None:
+        html = render_markdown(
+            "```mermaid\nflowchart TD\n    A[Start] --> B{End}\n```"
+        )
+        self.assertIn('class="diagram-block" data-diagram="mermaid"', html)
+        self.assertIn('<pre class="diagram-source">', html)
+        self.assertIn('<div class="diagram-render"></div>', html)
+        self.assertIn("A[Start] --&gt; B{End}", html)
+        self.assertNotIn("language-mermaid", html)
+
+    def test_mermaid_source_is_escaped(self) -> None:
+        html = render_markdown(
+            '```mermaid\nflowchart TD\n    A["<img src=x onerror=1>"]\n```'
+        )
+        self.assertIn("&lt;img src=x onerror=1&gt;", html)
+        self.assertNotIn("<img src=x", html)
+
     def test_issue_html_includes_mathml_and_pygments_css(self) -> None:
         parsed = [
             ParsedArticle(
@@ -344,6 +361,18 @@ class RenderTests(unittest.TestCase):
         self.assertNotIn("Article 01", html)
         self.assertIn('<p class="eyebrow">deep-dive</p>', html)
         self.assertIn('<p class="eyebrow">terminology</p>', html)
+
+    def test_issue_html_inlines_mermaid_only_when_needed(self) -> None:
+        self.assertNotIn("__esbuild_esm_mermaid_nm", self.render())
+        parsed = [
+            replace(
+                self.parsed[0],
+                body_markdown="```mermaid\nflowchart TD\n    A --> B\n```",
+            )
+        ]
+        html = self.render(parsed)
+        self.assertIn("__esbuild_esm_mermaid_nm", html)
+        self.assertIn('class="diagram-block"', html)
 
     def test_french_magazine_localizes_reading_interface(self) -> None:
         magazine = replace(self.magazine, language="fr")

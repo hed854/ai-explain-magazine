@@ -176,6 +176,7 @@ class SelfCheckTests(unittest.TestCase):
         result = check_html_templates()
         self.assertIs(result.status, CheckStatus.OK)
         self.assertIn("issue.css", result.detail)
+        self.assertIn("mermaid.min.js", result.detail)
 
     def test_research_fetch_dependency_is_available(self) -> None:
         result = check_research_fetch()
