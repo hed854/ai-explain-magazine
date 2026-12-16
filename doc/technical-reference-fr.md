@@ -94,6 +94,51 @@ depuis le répertoire de travail ou un parent.
 | `AEM_FORMATS_DIR` | `<data>/formats` | Prompts de formats. |
 | `AEM_DB_PATH` | `<data>/aem.db` | Fichier SQLite. |
 
+## Saisie des sources (YAML)
+
+`python -m aem new issue` demande le nombre d'articles, puis ouvre une feuille
+de sources YAML temporaire dans l'éditeur. Le nombre ne sert qu'à préremplir la
+feuille : ajoutez ou supprimez des blocs d'article dans l'éditeur pour modifier
+le nombre final d'articles.
+
+Chaque article comporte deux listes optionnelles :
+
+- **keywords** — utilisés comme sujet, liste de mots-clés et références de
+  source ;
+- **URLs** — récupérées et résumées par l'étape de recherche avant la rédaction.
+
+Au moins l'une des deux doit être renseignée. Un numéro composé uniquement
+d'URLs déduit son sujet et ses keywords des hôtes des URLs. Le mapper attribue
+ensuite une voix d'auteur et un format à chaque article.
+
+```yaml
+articles:
+  - keywords:
+      - local-first
+      - ai
+    urls:
+      - https://example.com/article
+      - https://example.org/report
+  - keywords: [privacy]
+    urls: []
+```
+
+Placez une URL par ligne pour éviter que les virgules des chaînes de requête ne
+découpent l'adresse. Les listes en ligne (`[privacy, ai]`) conviennent aux
+entrées courtes. Les champs inconnus et les types incorrects sont rejetés avec
+le nom de l'article et du champ. Après l'enregistrement et la fermeture de
+l'éditeur, le CLI affiche un tableau des sources analysées et propose
+**Yes / No / Edit**. Yes crée le numéro, No ne crée rien et Edit rouvre la
+même feuille.
+
+L'éditeur est choisi via `VISUAL`, puis `EDITOR`, avec pour repli Notepad sous
+Windows et `vi` ailleurs. Un éditeur graphique doit attendre la fermeture de sa
+fenêtre (par exemple `EDITOR="code --wait"` pour VS Code). Utilisez
+`python -m aem new issue --sources-file sources.yaml` pour ignorer l'éditeur et
+le tableau de revue, ou `--sources-file -` pour lire la feuille YAML depuis
+l'entrée standard. Un modèle est également visible dans l'éditeur interactif ;
+enregistrez la feuille en UTF-8.
+
 ## Paramètres de recherche
 
 Lorsqu'un article a des URLs sources, l'étape de recherche récupère chaque URL

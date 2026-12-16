@@ -129,6 +129,7 @@ La référence de configuration complète se trouve dans
 | `aem/cli.py` | CLI argparse + Rich, gestionnaires de commandes, câblage du pipeline. |
 | `aem/config.py` | `Settings.from_env()`, chemins par défaut, normalisation de l'URL de base. |
 | `aem/models.py` | Dataclasses gelées et modèles de requêtes/résultats. |
+| `aem/sources.py` | Feuilles de sources YAML : modèle, analyse/validation et lancement de l'éditeur. |
 | `aem/schemas.py` | Modèles Pydantic pour les sorties structurées. |
 | `aem/agents.py` | Protocole agent, `NotAgent`, adaptateurs PydanticAI, mapper, recherche, writer, interviewer, metadata, helpers du reducer. |
 | `aem/pipeline.py` | `MagazinePipeline`, chaîne `ArticleStep` par article, `ArticleRoute`, dry-run, transitions de statut. |
