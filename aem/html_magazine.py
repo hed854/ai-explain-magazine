@@ -171,6 +171,28 @@ def _highlight_code(code: str, lang: str, attrs: str) -> str:
     )
 
 
+def _render_fence(
+    renderer: object,
+    tokens: object,
+    index: int,
+    options: object,
+    env: object,
+) -> str:
+    """Render Mermaid fences as client-rendered diagrams, others as code."""
+    token = tokens[index]  # type: ignore[index]
+    info = (token.info or "").strip()
+    language = info.split()[0].casefold() if info else ""
+    if language != "mermaid":
+        return renderer.fence(tokens, index, options, env)  # type: ignore[attr-defined]
+    source = html_lib.escape(token.content, quote=False)
+    return (
+        '<div class="diagram-block" data-diagram="mermaid">'
+        f'<pre class="diagram-source">{source}</pre>'
+        '<div class="diagram-render"></div>'
+        "</div>\n"
+    )
+
+
 _MARKDOWN = MarkdownIt(
     "commonmark",
     {
@@ -593,6 +615,7 @@ def _render_math_block(
 _MARKDOWN.add_render_rule("math_inline", _render_math_inline)
 _MARKDOWN.add_render_rule("math_block", _render_math_block)
 _MARKDOWN.add_render_rule("math_block_label", _render_math_block)
+_MARKDOWN.add_render_rule("fence", _render_fence)
 
 
 def render_markdown(markdown: str) -> str:
@@ -1070,6 +1093,12 @@ def _template(name: str) -> str:
 
 
 @lru_cache(maxsize=1)
+def _mermaid_runtime() -> str:
+    """Vendored Mermaid runtime, inlined only in issues with diagrams."""
+    return _template("mermaid.min.js")
+
+
+@lru_cache(maxsize=1)
 def _pygments_css() -> str:
     """Pygments token colours for the dark code panels."""
     return HtmlFormatter(style=PYGMENTS_STYLE).get_style_defs(
@@ -1356,6 +1385,11 @@ def render_issue_html(
         for article in parsed
     )
     sources = "".join(_source_section(article) for article in parsed)
+    mermaid_script = (
+        f"<script>\n{_mermaid_runtime()}\n</script>\n"
+        if 'class="diagram-block"' in sources
+        else ""
+    )
     colophon = _colophon_section(
         magazine, issue, cover, article_visuals, parsed, utm_source
     )
@@ -1421,7 +1455,7 @@ def render_issue_html(
   .article-source h2, .article-source h3 {{ font-family: system-ui, sans-serif; }}
 </style>
 </noscript>
-<script>
+{mermaid_script}<script>
 {js}
 </script>
 </body>

@@ -986,6 +986,75 @@ def _with_byline(
     return f"{before}\n\n{header}\n\n{after}".rstrip()
 
 
+_FENCE_MARKER = re.compile(r"(`{3,})")
+_CLOSING_FENCE_LINE = re.compile(r"^([ \t]*)(`{3,})(.*)$")
+
+
+def _normalize_code_fences(markdown: str) -> str:
+    """Put fenced code blocks on standalone lines.
+
+    Local models sometimes glue a fence to the end of a paragraph or to the
+    heading that follows it (``text```mermaid`` and ``````### Next``). Markdown
+    then treats the fence as inline text. Split those markers onto their own
+    lines so the code block is parsed and rendered correctly.
+    """
+    lines = markdown.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    result: list[str] = []
+    in_fence = False
+    opening_length = 3
+
+    for line in lines:
+        if in_fence:
+            closing = _CLOSING_FENCE_LINE.match(line)
+            if closing and len(closing.group(2)) >= opening_length:
+                indent, marker, trailing = closing.groups()
+                result.append(indent + marker)
+                in_fence = False
+                trailing = trailing.strip()
+                if trailing:
+                    result.append("")
+                    result.append(trailing)
+            else:
+                result.append(line)
+            continue
+
+        opening = _FENCE_MARKER.search(line)
+        if opening is None:
+            result.append(line)
+            continue
+
+        marker = opening.group(1)
+        before = line[: opening.start()].rstrip()
+        after = line[opening.end() :]
+        same_line_closing = _FENCE_MARKER.search(after)
+        if same_line_closing and len(same_line_closing.group(1)) >= len(marker):
+            code = after[: same_line_closing.start()].strip()
+            trailing = after[same_line_closing.end() :].strip()
+            if before:
+                result.append(before)
+                result.append("")
+            result.append(marker)
+            if code:
+                result.append(code)
+            result.append(same_line_closing.group(1))
+            if trailing:
+                result.append("")
+                result.append(trailing)
+            continue
+
+        if not before:
+            # The fence already starts the line (possibly indented).
+            result.append(line.rstrip())
+        else:
+            result.append(before)
+            result.append("")
+            result.append(marker + after.rstrip())
+        in_fence = True
+        opening_length = len(marker)
+
+    return "\n".join(result)
+
+
 def concatenate_articles(request: AssemblyRequest) -> str:
     """Reducer: add the issue H1, then concatenate the article Markdown."""
     language = normalize_language(request.language)
@@ -1003,4 +1072,5 @@ def concatenate_articles(request: AssemblyRequest) -> str:
     ]
     if not articles:
         return header + "\n"
-    return "\n\n".join([header, *articles]).rstrip() + "\n"
+    assembled = "\n\n".join([header, *articles]).rstrip() + "\n"
+    return _normalize_code_fences(assembled)

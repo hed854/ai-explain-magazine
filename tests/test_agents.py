@@ -151,6 +151,99 @@ class NotAgentTests(unittest.IsolatedAsyncioTestCase):
         result = await NotAgent(concatenate_articles).run(request)
         self.assertEqual(result.output, "# Test Magazine - Issue #1\n")
 
+    async def test_glued_code_fences_are_split_onto_own_lines(self) -> None:
+        request = AssemblyRequest(
+            magazine_name="Test Magazine",
+            magazine_prompt="",
+            issue_number=3,
+            issue_title="Fences",
+            articles=(
+                GeneratedArticle(
+                    position=1,
+                    topic="Fences",
+                    author_name="it-teacher",
+                    format_name="deep-dive",
+                    markdown=(
+                        "## First\n\n"
+                        "Text before the diagram.```mermaid\n"
+                        "flowchart TD\n"
+                        "    A --> B\n"
+                        "```### Next Heading\n\n"
+                        "Following paragraph."
+                    ),
+                ),
+            ),
+        )
+
+        result = await NotAgent(concatenate_articles).run(request)
+
+        self.assertEqual(
+            result.output,
+            "# Test Magazine - Issue #3\n\n"
+            "## First\n\n"
+            "Text before the diagram.\n\n"
+            "```mermaid\n"
+            "flowchart TD\n"
+            "    A --> B\n"
+            "```\n\n"
+            "### Next Heading\n\n"
+            "Following paragraph.\n",
+        )
+
+    async def test_single_line_glued_code_fence_is_split(self) -> None:
+        request = AssemblyRequest(
+            magazine_name="Test Magazine",
+            magazine_prompt="",
+            issue_number=3,
+            issue_title="Fences",
+            articles=(
+                GeneratedArticle(
+                    position=1,
+                    topic="Fences",
+                    author_name="it-teacher",
+                    format_name="deep-dive",
+                    markdown=(
+                        "## First\n\n"
+                        "blah blah``` a mermaid thing```tail text."
+                    ),
+                ),
+            ),
+        )
+
+        result = await NotAgent(concatenate_articles).run(request)
+
+        self.assertIn(
+            "blah blah\n\n```\na mermaid thing\n```\n\ntail text.",
+            result.output,
+        )
+
+    async def test_well_formed_code_fences_are_unchanged(self) -> None:
+        markdown = (
+            "## First\n\n"
+            "Intro paragraph.\n\n"
+            "```python\nprint('x')\n```\n\n"
+            "Closing paragraph."
+        )
+        request = AssemblyRequest(
+            magazine_name="Test Magazine",
+            magazine_prompt="",
+            issue_number=3,
+            issue_title="Fences",
+            articles=(
+                GeneratedArticle(
+                    position=1,
+                    topic="Fences",
+                    author_name="it-teacher",
+                    format_name="deep-dive",
+                    markdown=markdown,
+                ),
+            ),
+        )
+
+        result = await NotAgent(concatenate_articles).run(request)
+
+        self.assertIn(markdown, result.output)
+
 
 class MetadataAgentTests(unittest.IsolatedAsyncioTestCase):
     def _task(

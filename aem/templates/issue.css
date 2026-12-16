@@ -780,6 +780,30 @@ body.ready .book-viewport {
   overflow-y: auto;
 }
 
+.page-body .page-content .diagram-block {
+  margin: 0 0 1em;
+  padding: 4px 0;
+  text-align: center;
+  break-inside: avoid;
+  page-break-inside: avoid;
+}
+
+.page-body .page-content .diagram-block .diagram-render svg {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  max-height: calc(var(--page-h) - 180px);
+  margin: 0 auto;
+}
+
+.page-body .page-content .diagram-block.diagram-rendered .diagram-source {
+  display: none;
+}
+
+.page-body .page-content .diagram-block.diagram-failed .diagram-render {
+  display: none;
+}
+
 .page-body .page-content .math-fallback {
   font-size: 0.86em;
   color: var(--accent);

@@ -28,6 +28,7 @@
     pages: [],
     spreads: [],
     current: 0,
+    diagramSeq: 0,
     animTimer: null,
     resizeTimer: null,
   };
@@ -41,6 +42,76 @@
       element.textContent = text;
     }
     return element;
+  }
+
+  function uniquifySvgIds(root, suffix) {
+    const svgs =
+      root.tagName.toLowerCase() === "svg"
+        ? [root]
+        : Array.from(root.querySelectorAll("svg"));
+    svgs.forEach((svg, svgIndex) => {
+      const mapping = new Map();
+      const used = new Set();
+      const prefix = `${suffix}-${svgIndex + 1}-`;
+      [svg, ...Array.from(svg.querySelectorAll("[id]"))].forEach((element) => {
+        if (!element.id) {
+          return;
+        }
+        let nextId = `${prefix}${element.id}`;
+        let counter = 2;
+        while (used.has(nextId)) {
+          nextId = `${prefix}${counter}-${element.id}`;
+          counter += 1;
+        }
+        used.add(nextId);
+        if (!mapping.has(element.id)) {
+          mapping.set(element.id, nextId);
+        }
+        element.id = nextId;
+      });
+      if (!mapping.size) {
+        return;
+      }
+      const rewriteUrls = (value) =>
+        value.replace(/url\(#([^)]+)\)/g, (match, id) => {
+          const mapped = mapping.get(id);
+          return mapped ? `url(#${mapped})` : match;
+        });
+      [svg, ...Array.from(svg.querySelectorAll("*"))].forEach((element) => {
+        Array.from(element.attributes).forEach((attribute) => {
+          if (attribute.name === "id") {
+            return;
+          }
+          const value = attribute.value;
+          let next = rewriteUrls(value);
+          if (
+            (attribute.name === "href" ||
+              attribute.name === "xlink:href") &&
+            value.startsWith("#")
+          ) {
+            const mapped = mapping.get(value.slice(1));
+            if (mapped) {
+              next = `#${mapped}`;
+            }
+          }
+          if (next !== value) {
+            element.setAttribute(attribute.name, next);
+          }
+        });
+      });
+      svg.querySelectorAll("style").forEach((style) => {
+        if (!style.textContent) {
+          return;
+        }
+        style.textContent = style.textContent.replace(
+          /#([A-Za-z_][\w:-]*)/g,
+          (match, id) => {
+            const mapped = mapping.get(id);
+            return mapped ? `#${mapped}` : match;
+          }
+        );
+      });
+    });
   }
 
   function createBodyPage(article, pageInArticle) {
@@ -270,6 +341,10 @@
     if (tag === "TABLE") {
       return splitTableBlock(block, measureContent);
     }
+    if (block.classList.contains("diagram-block")) {
+      // Diagrams are scaled as a whole; never split them across pages.
+      return [block, null];
+    }
     if (block.classList.contains("math-block")) {
       block.classList.add("math-scroll");
       return [block, null];
@@ -297,6 +372,10 @@
     while (cursor < blocks.length && guard < 6000) {
       guard += 1;
       const block = blocks[cursor].cloneNode(true);
+      if (block.classList.contains("diagram-block")) {
+        state.diagramSeq += 1;
+        uniquifySvgIds(block, `page-${state.diagramSeq}`);
+      }
       appendBoth(content, measure.content, block);
 
       if (fits(measure.content)) {
@@ -530,6 +609,7 @@
     viewport.querySelectorAll(".spread").forEach((spread) => spread.remove());
     book.innerHTML = "";
     staticPages.forEach((page) => book.appendChild(page));
+    state.diagramSeq = 0;
 
     staticPages.forEach((page) => {
       if (page.dataset.pageType !== "opener") {
@@ -557,6 +637,62 @@
       }
     });
     updateToc();
+  }
+
+  async function renderDiagrams() {
+    const blocks = Array.from(
+      doc.querySelectorAll(".article-source .diagram-block")
+    );
+    const mermaid = window.mermaid;
+    if (!blocks.length || !mermaid) {
+      return;
+    }
+    mermaid.initialize({
+      startOnLoad: false,
+      securityLevel: "strict",
+      theme: "base",
+      themeVariables: {
+        fontFamily: '"Inter", "Helvetica Neue", Arial, sans-serif',
+        primaryColor: "#e8eeff",
+        primaryBorderColor: "#1f5eff",
+        primaryTextColor: "#121418",
+        lineColor: "#363b44",
+        secondaryColor: "#f3f5fa",
+        tertiaryColor: "#ffffff",
+      },
+      flowchart: { useMaxWidth: true },
+      sequence: { useMaxWidth: true },
+    });
+    let index = 0;
+    for (const block of blocks) {
+      const sourceElement = block.querySelector(".diagram-source");
+      const target = block.querySelector(".diagram-render");
+      if (!sourceElement || !target) {
+        continue;
+      }
+      const source = (sourceElement.textContent || "").trim();
+      if (!source) {
+        continue;
+      }
+      index += 1;
+      const article = block.closest(".article-source");
+      const articleNumber = article ? article.dataset.article || "0" : "0";
+      try {
+        const rendered = await mermaid.render(
+          `aem-mermaid-${articleNumber}-${index}`,
+          source
+        );
+        if (rendered && rendered.svg) {
+          target.innerHTML = rendered.svg;
+          block.classList.add("diagram-rendered");
+        }
+      } catch (error) {
+        block.classList.add("diagram-failed");
+        if (window.console && window.console.warn) {
+          window.console.warn("AEM Mermaid diagram failed:", error);
+        }
+      }
+    }
   }
 
   async function waitForImages() {
@@ -631,9 +767,10 @@
     const offsetX = Math.max(0, (a4Width - pageWidth * scale) / 2);
     const offsetY = Math.max(0, (a4Height - pageHeight * scale) / 2);
 
-    state.pages.forEach((page) => {
+    state.pages.forEach((page, index) => {
       const sheet = createElement("div", "print-sheet");
       const clone = page.cloneNode(true);
+      uniquifySvgIds(clone, `print-${index + 1}`);
       clone.querySelectorAll("img").forEach((image) => {
         image.loading = "eager";
       });
@@ -797,6 +934,7 @@
 
   async function init() {
     try {
+      await renderDiagrams();
       await waitForImages();
       if (doc.fonts && doc.fonts.ready) {
         await doc.fonts.ready;
